@@ -320,11 +320,30 @@ function pdfLinesToTxns(lines,account){
    t.category="Other Income";t.type="income"}
   out.push(t)});
  return out}
+/* pdf.js transfers (detaches) the ArrayBuffer handed to getDocument, so the
+   original bytes must never be passed directly: every attempt, including the
+   password retry, gets a fresh copy or it fails "Buffer is already detached".
+   getDoc(params) must return a Promise for the pdf; askPw(retry) resolves to
+   the entered password, or null if cancelled. Password stays in memory only. */
+async function loadPdfDocument(getDoc,bytes,askPw){
+ var pw=null,attempts=0;
+ while(true){
+  var params={data:bytes.slice(0)};
+  if(pw!=null)params.password=pw;
+  try{return await getDoc(params)}
+  catch(e){
+   if(!e||e.name!=="PasswordException")throw e;
+   /* code 1 = password needed, 2 = incorrect password */
+   if(attempts>=3)throw new Error("incorrect password — could not unlock this statement");
+   pw=await askPw(attempts>0||e.code===2);
+   if(pw==null)throw new Error("password entry cancelled");
+   attempts++}}}
 var KhataCore={cycleFor:cycleFor,shiftCycle:shiftCycle,parseDate:parseDate,
  parseAmount:parseAmount,categorise:categorise,isIDR:isIDR,
  splitDelimited:splitDelimited,rowsToTxns:rowsToTxns,dedupeKey:dedupeKey,
  totals:totals,sipProjection:sipProjection,parseQuickAdd:parseQuickAdd,fmt:fmt,
- detectPdfFormat:detectPdfFormat,pdfLinesToTxns:pdfLinesToTxns};
+ detectPdfFormat:detectPdfFormat,pdfLinesToTxns:pdfLinesToTxns,
+ loadPdfDocument:loadPdfDocument};
 if(typeof module!=="undefined"&&module.exports)module.exports=KhataCore;
 /* ===== App state ===== */
 var KEY="khata_v2";
@@ -613,14 +632,11 @@ async function parsePdf(file,account){
  pdfjsLib.GlobalWorkerOptions.workerSrc=
   "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
  var data=await file.arrayBuffer();
- var pdf;
- try{pdf=await pdfjsLib.getDocument({data:data}).promise}
- catch(e){
-  if(e&&e.name==="PasswordException"){
-   var pw=await askPassword(file.name);
-   if(pw==null)throw new Error("password entry cancelled");
-   pdf=await pdfjsLib.getDocument({data:data,password:pw}).promise}
-  else throw e}
+ var pdf=await loadPdfDocument(function(params){
+  var task=pdfjsLib.getDocument(params);
+  return task.promise.catch(function(e){
+   if(task.destroy)task.destroy();throw e})},
+  data,function(retry){return askPassword(file.name,retry)});
  var lines=[];
  for(var p=1;p<=pdf.numPages;p++){
   var page=await pdf.getPage(p);
@@ -633,9 +649,11 @@ async function parsePdf(file,account){
    lines.push(byY[y].sort(function(a,b){return a.x-b.x})
     .map(function(i){return i.s}).join(" "))})}
  return pdfLinesToTxns(lines,account)}
-function askPassword(fname){return new Promise(function(resolve){
- openModal("<h2>Statement password</h2><p class='muted'>"+esc(fname)+
- " is password-protected. The password is used only in memory on this device and never saved or sent.</p>"+
+function askPassword(fname,retry){return new Promise(function(resolve){
+ openModal("<h2>Statement password</h2><p class='muted'>"+
+ (retry?"That password was incorrect. Try again for ":"")+esc(fname)+
+ (retry?".":" is password-protected.")+
+ " The password is used only in memory on this device and never saved or sent.</p>"+
  "<label>Password</label><input id='pw' type='password' autocomplete='off'>"+
  "<div class='row' style='margin-top:14px'><button class='secondary' id='pw-cancel'>Cancel</button>"+
  "<button id='pw-ok' style='flex:1'>Unlock</button></div>");
