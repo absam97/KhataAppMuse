@@ -76,7 +76,7 @@ td:first-child,th:first-child{text-align:left}
 </style>
 </head>
 <body>
-<header><h1>Khata<span>.</span></h1><p>Salary-cycle money tracker · data stays on this device</p></header>
+<header><h1>Khata<span>.</span></h1><p>Salary-cycle money tracker · tracking from 25 Dec 2026 · data stays on this device</p></header>
 <main>
 <section id="page-home" class="page active"></section>
 <section id="page-txns" class="page"></section>
@@ -97,18 +97,57 @@ td:first-child,th:first-child{text-align:left}
 /* ===== Pure core logic (testable, no DOM) ===== */
 var CATEGORY_COLORS={"Groceries":"#5b8c5a","Eating Out":"#d97b29","Transport/Fuel":"#1d5fa8","Shopping":"#b0527a","Bills & Utilities":"#e0a32e","Rent/Home":"#4a6fa5","Health":"#c2504a","Travel":"#2a9d8f","Entertainment":"#7a5fb0","Subscriptions":"#3a8ea5","Family/People":"#8a7a3a","Investments":"#0d6e4f","Other":"#708090","Salary":"#3ecf92","Bonus":"#e8b34b","Other Income":"#2a9d8f","Card Payment":"#4a6fa5","People Transfer":"#946b9e"};
 var COLOR_ROTATION=["#0d6e4f","#e0a32e","#1d5fa8","#c2504a","#7a5fb0","#2a9d8f","#d97b29","#5b8c5a","#b0527a","#4a6fa5","#8a7a3a","#3a8ea5"];
+var TRACKING_START="2026-12-25";
+var APP_VERSION="2.1";
+function safeNum(n){n=Number(n);return isFinite(n)?n:0}
+function isValidISODate(s){if(!/^\d{4}-\d{2}-\d{2}$/.test(String(s||"")))return false;
+ var p=String(s).split("-"),y=+p[0],m=+p[1],d=+p[2];
+ if(m<1||m>12||d<1||d>31)return false;
+ var dt=new Date(y,m-1,d);
+ return dt.getFullYear()===y&&dt.getMonth()===m-1&&dt.getDate()===d}
+function filterFromStart(txns,start){return (txns||[]).filter(function(t){
+ return t&&isValidISODate(t.date)&&t.date>=(start||TRACKING_START)})}
+function needsStartPrompt(txns,choice){
+ if(choice)return false;
+ return (txns||[]).some(function(t){return t&&isValidISODate(t.date)&&t.date<TRACKING_START})}
+function sanitizeTxns(txns){if(!Array.isArray(txns))return[];
+ return txns.filter(function(t){return t&&isValidISODate(t.date)&&
+  isFinite(Number(t.amount))&&Number(t.amount)!==0}).map(function(t){
+  return{id:t.id||("t"+Math.random().toString(36).slice(2,10)),date:t.date,
+   desc:String(t.desc||"(no description)"),amount:Math.abs(Number(t.amount)),
+   category:String(t.category||"Other"),
+   type:["income","expense","transfer"].indexOf(t.type)>=0?t.type:"expense",
+   account:String(t.account||"Savings"),excluded:!!t.excluded}})}
+/* Corrupted-storage recovery: never throws. Returns {state,corrupted,raw}. */
+function recoverState(raw,defaults){
+ if(raw==null||raw==="")return{state:defaults,corrupted:false,raw:null};
+ try{var parsed=JSON.parse(raw);
+  if(!parsed||typeof parsed!=="object"||!Array.isArray(parsed.txns)||
+     !Array.isArray(parsed.categories)||!parsed.categories.length)
+   return{state:defaults,corrupted:true,raw:raw};
+  var st=Object.assign({},defaults,parsed);
+  st.txns=sanitizeTxns(parsed.txns);
+  st.settings=Object.assign({},defaults.settings,parsed.settings||{});
+  st.cards=Object.assign({},defaults.cards,parsed.cards||{});
+  st.sip=Object.assign({},defaults.sip,parsed.sip||{});
+  if(!Array.isArray(st.goals))st.goals=defaults.goals;
+  return{state:st,corrupted:false,raw:null}}
+ catch(e){return{state:defaults,corrupted:true,raw:raw}}}
 function pad(n){return (n<10?"0":"")+n}
 function iso(d){return d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate())}
 function parseISO(s){var p=String(s).split("-");return new Date(+p[0],+p[1]-1,+p[2])}
-function cycleFor(dateStr,day){var d=parseISO(dateStr);var start;
+function cycleFor(dateStr,day){day=Math.min(28,Math.max(1,parseInt(day)||25));
+ if(!isValidISODate(dateStr))dateStr=iso(new Date());
+ var d=parseISO(dateStr);var start;
  if(d.getDate()>=day)start=new Date(d.getFullYear(),d.getMonth(),day);
  else start=new Date(d.getFullYear(),d.getMonth()-1,day);
  var end=new Date(start.getFullYear(),start.getMonth()+1,day-1);
  return{start:iso(start),end:iso(end)}}
 function shiftCycle(cycle,day,dir){var s=parseISO(cycle.start);
  return cycleFor(iso(new Date(s.getFullYear(),s.getMonth()+dir,day)),day)}
-function daysBetween(a,b){return Math.round((parseISO(b)-parseISO(a))/86400000)}
-function fmt(n){var neg=n<0;n=Math.abs(Math.round(n));var s=String(n);
+function daysBetween(a,b){if(!isValidISODate(a)||!isValidISODate(b))return 0;
+ return Math.round((parseISO(b)-parseISO(a))/86400000)}
+function fmt(n){n=safeNum(n);var neg=n<0;n=Math.abs(Math.round(n));var s=String(n);
  var last3=s.slice(-3),rest=s.slice(0,-3);
  if(rest)rest=rest.replace(/\B(?=(\d{2})+(?!\d))/g,",");
  return (neg?"−₹":"₹")+(rest?rest+",":"")+last3}
@@ -116,18 +155,20 @@ function parseAmount(raw){if(raw==null)return null;var s=String(raw).trim();if(!
  var neg=false;if(/^\(.*\)$/.test(s)){neg=true;s=s.slice(1,-1)}
  if(/\bdr\b/i.test(s))neg=true;
  s=s.replace(/[₹,\s]/g,"").replace(/(cr|dr)$/i,"").replace(/^\+/,"");
- var v=parseFloat(s);if(isNaN(v))return null;return neg?-Math.abs(v):v}
+ var v=parseFloat(s);if(!isFinite(v))return null;return neg?-Math.abs(v):v}
 var MONTHS={jan:0,feb:1,mar:2,apr:3,may:4,jun:5,jul:6,aug:7,sep:8,oct:9,nov:10,dec:11};
+function validYMD(y,m,d){var out=y+"-"+pad(m)+"-"+pad(d);
+ return isValidISODate(out)?out:null}
 function parseDate(raw){if(raw==null)return null;var s=String(raw).trim();if(!s)return null;
- var m=s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);if(m)return m[1]+"-"+pad(+m[2])+"-"+pad(+m[3]);
+ var m=s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);if(m)return validYMD(+m[1],+m[2],+m[3]);
  m=s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})/);
- if(m){var y=+m[3];if(y<100)y+=2000;return y+"-"+pad(+m[2])+"-"+pad(+m[1])}
+ if(m){var y=+m[3];if(y<100)y+=2000;return validYMD(y,+m[2],+m[1])}
  m=s.match(/^(\d{1,2})[\s\-]([A-Za-z]{3,9})[\s\-](\d{2,4})/);
  if(m&&MONTHS[m[2].slice(0,3).toLowerCase()]!=null){var y2=+m[3];if(y2<100)y2+=2000;
-  return y2+"-"+pad(MONTHS[m[2].slice(0,3).toLowerCase()]+1)+"-"+pad(+m[1])}
+  return validYMD(y2,MONTHS[m[2].slice(0,3).toLowerCase()]+1,+m[1])}
  m=s.match(/^([A-Za-z]{3,9})[\s\-](\d{1,2}),?\s+(\d{4})/);
  if(m&&MONTHS[m[1].slice(0,3).toLowerCase()]!=null)
-  return m[3]+"-"+pad(MONTHS[m[1].slice(0,3).toLowerCase()]+1)+"-"+pad(+m[2]);
+  return validYMD(+m[3],MONTHS[m[1].slice(0,3).toLowerCase()]+1,+m[2]);
  return null}
 function isIDR(desc){return /\bIDR\b|indonesia|rupiah|bali|jakarta|uluwatu|denpasar|badung/i.test(desc||"")}
 var RULES=[
@@ -178,7 +219,7 @@ function makeTxn(date,desc,amount,isCredit,account){
  if(isCredit&&typeForCategory(cat)==="expense")cat="Other Income";
  return{date:date,desc:desc,amount:amount,category:cat,type:typeForCategory(cat),
   account:account,excluded:isIDR(desc),_warn:amount>AMOUNT_WARN}}
-function rowsToTxns(rows,account){
+function rowsToTxns(rows,account,stats){
  if(!rows||!rows.length)return[];
  var headerIdx=-1,cols={};
  for(var i=0;i<Math.min(rows.length,40);i++){
@@ -200,7 +241,9 @@ function rowsToTxns(rows,account){
   for(var r=headerIdx+1;r<rows.length;r++){var row=rows[r];
    var date=cols.date!=null?parseDate(row[cols.date]):null;
    var desc=cols.desc!=null?String(row[cols.desc]||"").trim():"";
-   if(!date||!desc)continue;
+   if(!date){if(stats&&desc&&cols.date!=null&&String(row[cols.date]||"").trim())
+     stats.invalidDates=(stats.invalidDates||0)+1;continue}
+   if(!desc)continue;
    if(/statement summary|opening balance|closing balance|opening bal\b|closing bal\b|dr count|cr count|^total\b/i.test(desc))continue;
    if(/statement summary|dr count|cr count/i.test(row.join(" ")))continue;
    var debit=cols.debit!=null?parseAmount(row[cols.debit]):null;
@@ -233,10 +276,13 @@ function rowsToTxns(rows,account){
 function totals(txns,cycle){var income=0,spent=0;
  txns.forEach(function(t){if(t.excluded)return;
   if(cycle&&(t.date<cycle.start||t.date>cycle.end))return;
-  if(t.type==="income")income+=t.amount;
-  else if(t.type==="expense")spent+=t.amount});
+  if(t.type==="income")income+=safeNum(t.amount);
+  else if(t.type==="expense")spent+=safeNum(t.amount)});
  return{income:income,spent:spent}}
 function sipProjection(monthly,annualPct,years,bonus){
+ monthly=Math.max(0,safeNum(monthly));bonus=Math.max(0,safeNum(bonus));
+ annualPct=Math.min(50,Math.max(-20,safeNum(annualPct)));
+ years=Math.min(50,Math.max(0,Math.floor(safeNum(years))));
  var r=annualPct/100/12,bal=0,invested=0,yearly=[];
  for(var m=1;m<=years*12;m++){bal=bal*(1+r)+monthly;invested+=monthly;
   if(m%12===0){bal+=(bonus||0);invested+=(bonus||0);
@@ -245,6 +291,7 @@ function sipProjection(monthly,annualPct,years,bonus){
 function parseQuickAdd(text){
  var m=String(text).match(/([\d][\d,]*\.?\d*)\s*(k|lakh)?/i);
  if(!m)return null;var amount=parseFloat(m[1].replace(/,/g,""));
+ if(!isFinite(amount)||amount<=0)return null;
  if(m[2]&&/^k$/i.test(m[2]))amount*=1000;
  if(m[2]&&/lakh/i.test(m[2]))amount*=100000;
  var isCredit=/received|salary|credited/i.test(text);
@@ -264,14 +311,15 @@ function detectPdfFormat(lines){
  if(/diners|domestic transactions|hdfc bank cards|hdfc.*credit card/.test(all))
   return "hdfc-card";
  return "generic"}
-function pdfLinesToTxns(lines,account){
+function pdfLinesToTxns(lines,account,stats){
  var format=detectPdfFormat(lines),out=[];
  (lines||[]).forEach(function(rawLine){
   var line=String(rawLine||"").replace(/\s+/g," ").trim();
   if(!line||PDF_JUNK.test(line))return;
   var dm=line.match(/(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4}|\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2}\b|\d{1,2}[\s\-][A-Za-z]{3,9}[\s\-]\d{2,4})/);
   if(!dm)return;
-  var date=parseDate(dm[1]);if(!date)return;
+  var date=parseDate(dm[1]);
+  if(!date){if(stats)stats.invalidDates=(stats.invalidDates||0)+1;return}
   var rest=line.slice(line.indexOf(dm[1])+dm[1].length);
   /* Amount: prefer ₹-prefixed decimal (rewards/coins are bare integers and
      are never ₹-prefixed). A + directly before ₹ means credit; a + before
@@ -314,7 +362,7 @@ function pdfLinesToTxns(lines,account){
   if(/^(total|opening|closing|balance|summary)\b/i.test(desc))return;
   desc=desc.replace(/\s+(payment|refund)$/i,"").trim();
   var t=makeTxn(date,desc,amount,isCredit,account);
-  if(isCredit&&/bill payment|bppy|cc payment|card payment/i.test(desc)){
+  if(isCredit&&/bill payment|bppy|cc payment|card payment/i.test(desc+" "+line)){
    t.category="Card Payment";t.type="transfer"}
   else if(isCredit&&/refund/i.test(line)){
    t.category="Other Income";t.type="income"}
@@ -338,12 +386,15 @@ async function loadPdfDocument(getDoc,bytes,askPw){
    pw=await askPw(attempts>0||e.code===2);
    if(pw==null)throw new Error("password entry cancelled");
    attempts++}}}
-var KhataCore={cycleFor:cycleFor,shiftCycle:shiftCycle,parseDate:parseDate,
+var KhataCore={cycleFor:cycleFor,shiftCycle:shiftCycle,daysBetween:daysBetween,parseDate:parseDate,
  parseAmount:parseAmount,categorise:categorise,isIDR:isIDR,
  splitDelimited:splitDelimited,rowsToTxns:rowsToTxns,dedupeKey:dedupeKey,
  totals:totals,sipProjection:sipProjection,parseQuickAdd:parseQuickAdd,fmt:fmt,
  detectPdfFormat:detectPdfFormat,pdfLinesToTxns:pdfLinesToTxns,
- loadPdfDocument:loadPdfDocument};
+ loadPdfDocument:loadPdfDocument,TRACKING_START:TRACKING_START,
+ APP_VERSION:APP_VERSION,safeNum:safeNum,isValidISODate:isValidISODate,
+ filterFromStart:filterFromStart,needsStartPrompt:needsStartPrompt,
+ sanitizeTxns:sanitizeTxns,recoverState:recoverState};
 if(typeof module!=="undefined"&&module.exports)module.exports=KhataCore;
 /* ===== App state ===== */
 var KEY="khata_v2";
@@ -360,22 +411,35 @@ function defaultState(){return{version:2,txns:[],
    color:CATEGORY_COLORS[c[0]]||COLOR_ROTATION[i%COLOR_ROTATION.length]}}),
  goals:[{id:"g1",name:"Mecca pilgrimage",target:0,saved:0,date:""},
         {id:"g2",name:"Next trip",target:0,saved:0,date:""}],
- settings:{salaryDay:25,trackingStart:"2026-11-20",excludeIDR:true,monthlyIncome:0},
+ settings:{salaryDay:25,trackingStart:TRACKING_START,excludeIDR:true,monthlyIncome:0,startDec25Choice:""},
  cards:{"HDFC Card":{dueAmount:0,dueDate:""},"Scapia Card":{dueAmount:0,dueDate:""}},
  sip:{monthly:10000,pct:12,years:10,bonus:0}}}
+var loadWarning="";
+var storageOK=true;
+function probeStorage(){try{var k=KEY+"_probe";
+  localStorage.setItem(k,"1");localStorage.removeItem(k);return true}
+ catch(e){return false}}
 var state=load();
-function load(){try{var raw=localStorage.getItem(KEY);
- if(raw){var s=JSON.parse(raw);
-  if(s&&s.version===2&&Array.isArray(s.txns)&&Array.isArray(s.categories)){
-   var d=defaultState();
-   s.settings=Object.assign(d.settings,s.settings||{});
-   s.cards=Object.assign(d.cards,s.cards||{});
-   s.sip=Object.assign(d.sip,s.sip||{});
-   if(!Array.isArray(s.goals))s.goals=d.goals;
-   return s}}}catch(e){}
- return defaultState()}
-function save(){try{localStorage.setItem(KEY,JSON.stringify(state));return true}
- catch(e){toast("Storage full — export a backup from More → Backup now.");return false}}
+function load(){storageOK=probeStorage();
+ var raw=null;
+ try{raw=localStorage.getItem(KEY)}catch(e){storageOK=false}
+ var rec=recoverState(raw,defaultState());
+ if(rec.corrupted){
+  try{localStorage.setItem(KEY+"_corrupt_backup",String(rec.raw||""))}catch(e){}
+  loadWarning="Your saved Khata data was corrupted, so Khata reset to a clean slate. "+
+   "The corrupted copy was kept on this device. Restore a JSON backup from More if you have one."}
+ var s=rec.state;
+ s.version=2;
+ /* Tracking now starts 25 Dec 2026. Existing transactions are NOT deleted
+    here — Abdul chooses via the one-time prompt after first render. */
+ s.settings.trackingStart=TRACKING_START;
+ return s}
+function save(){if(!storageOK)return false;
+ try{localStorage.setItem(KEY,JSON.stringify(state));return true}
+ catch(e){storageOK=probeStorage();
+  toast(storageOK?"Storage full — export a backup from More → Backup now."
+   :"Storage is blocked (private browsing?) — export a backup before closing.");
+  return false}}
 function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,8)}
 function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){
  return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})}
@@ -385,6 +449,24 @@ function $(id){return document.getElementById(id)}
 var toastTimer=null;
 function toast(msg){var t=$("toast");t.textContent=msg;t.classList.add("show");
  clearTimeout(toastTimer);toastTimer=setTimeout(function(){t.classList.remove("show")},3200)}
+function toastAction(msg,label,fn){var t=$("toast");t.innerHTML="";
+ var span=document.createElement("span");span.textContent=msg+" ";
+ var b=document.createElement("button");b.textContent=label;
+ b.style.cssText="min-height:36px;padding:6px 12px;margin-left:6px";
+ b.onclick=function(){t.classList.remove("show");try{fn()}catch(e){}};
+ t.appendChild(span);t.appendChild(b);t.classList.add("show");
+ clearTimeout(toastTimer);
+ toastTimer=setTimeout(function(){t.classList.remove("show")},9000)}
+var lastErrorToast=0;
+function reportError(msg){var now=Date.now();
+ if(now-lastErrorToast<4000)return;lastErrorToast=now;
+ toastAction(msg||"Something went wrong — your data is still here.",
+  "Export backup",function(){download("khata-backup.json",
+   JSON.stringify(state,null,2),"application/json")})}
+window.addEventListener("error",function(e){
+ try{reportError("Khata hit a hiccup but kept running. Export a backup to be safe.")}catch(_){}});
+window.addEventListener("unhandledrejection",function(e){
+ try{reportError("Khata hit a hiccup but kept running. Export a backup to be safe.")}catch(_){}});
 function openModal(html){$("modal").innerHTML=html;$("modalwrap").classList.add("open")}
 function closeModal(){$("modalwrap").classList.remove("open");$("modal").innerHTML=""}
 $("modalwrap").addEventListener("click",function(e){if(e.target===this)closeModal()});
@@ -394,7 +476,13 @@ function confirmModal(title,body,confirmLabel,onConfirm){
  "<button class='danger' id='m-ok'>"+esc(confirmLabel)+"</button></div>");
  $("m-cancel").onclick=closeModal;
  $("m-ok").onclick=function(){closeModal();onConfirm()}}
-var viewCycle=cycleFor(iso(new Date()),state.settings.salaryDay);
+function defaultCycle(){var today=iso(new Date());
+ var anchor=today<TRACKING_START?TRACKING_START:today;
+ return cycleFor(anchor,state.settings.salaryDay)}
+function fmtDate(s){if(!isValidISODate(s))return String(s||"");
+ var d=parseISO(s);
+ return d.getDate()+" "+["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][d.getMonth()]+" "+d.getFullYear()}
+var viewCycle=defaultCycle();
 var filters={q:"",account:"All",category:"All",cycle:"current"};
 var preview=[];
 function cycleLabel(c){var f=function(s){var d=parseISO(s);
@@ -417,14 +505,14 @@ function renderHome(){
  var safe=income-tot.spent;
  var daysLeft=today<c.start?daysBetween(c.start,c.end)+1:
   today>c.end?0:daysBetween(today,c.end)+1;
- var perDay=daysLeft>0?safe/daysLeft:0;
+ var perDay=daysLeft>0?safeNum(safe)/daysLeft:0;
  var catSpend={};
  state.txns.forEach(function(t){if(t.excluded||t.type!=="expense")return;
   if(t.date<c.start||t.date>c.end)return;
   catSpend[t.category]=(catSpend[t.category]||0)+t.amount});
  var budgetHtml=state.categories.filter(function(cat){return cat.budget>0}).map(function(cat){
   var spent=catSpend[cat.name]||0;
-  var pct=Math.min(100,cat.budget?spent/cat.budget*100:0);
+  var pct=cat.budget>0?Math.min(100,Math.max(0,spent/cat.budget*100)):0;
   var over=spent>cat.budget;
   return "<div class='catline'><div class='row spread'>"+
    "<span><span class='dot' style='background:"+cat.color+"'></span> "+esc(cat.name)+"</span>"+
@@ -433,7 +521,7 @@ function renderHome(){
  var cardsHtml=Object.keys(CARD_DAYS).map(function(name){
   var cc=cycleFor(today,CARD_DAYS[name]);var spend=0;
   state.txns.forEach(function(t){if(t.excluded||t.account!==name||t.type!=="expense")return;
-   if(t.date>=cc.start&&t.date<=cc.end)spend+=t.amount});
+   if(t.date>=cc.start&&t.date<=cc.end)spend+=safeNum(t.amount)});
   var due=state.cards[name]||{};
   return "<div class='catline'><div class='row spread'><b>"+name+"</b>"+
    "<span><b>"+fmt(spend)+"</b> <span class='muted'>this cycle</span></span></div>"+
@@ -558,8 +646,10 @@ function startVoice(){
  rec.onresult=function(e){var text=e.results[0][0].transcript;
   $("t-quick").value=text;applyQuick(text);
   $("t-voice-note").textContent="Heard: “"+text+"” — check and Save."};
- rec.onerror=function(){$("t-voice-note").textContent=
-  "Couldn't hear that — type it above instead."};
+ rec.onerror=function(ev){var note=$("t-voice-note");if(!note)return;
+  note.textContent=(ev&&(ev.error==="not-allowed"||ev.error==="service-not-allowed"))
+   ?"Microphone permission denied — allow mic access for this site, or type it above."
+   :"Couldn't hear that — type it above instead."};
  try{rec.start()}catch(e){$("t-voice-note").textContent="Voice unavailable — type instead."}}
 /* ===== Import ===== */
 function guessAccount(name){var n=name.toLowerCase();
@@ -570,7 +660,7 @@ function renderImport(){
  $("page-import").innerHTML=
  "<div class='card'><h2>Import statement</h2>"+
  "<p class='muted'>CSV, TXT, XLS/XLSX or PDF. Parsed entirely on this device — nothing is uploaded. "+
- "Rows before "+state.settings.trackingStart+" are skipped.</p>"+
+ "Tracking starts "+fmtDate(TRACKING_START)+" — rows before that are skipped.</p>"+
  "<label>Account (auto-guessed per file, change if wrong)</label>"+
  "<select id='i-acc'><option value='auto'>Auto-detect from filename</option>"+
  ACCOUNTS.map(function(a){return "<option>"+a+"</option>"}).join("")+"</select>"+
@@ -586,49 +676,68 @@ function renderImport(){
 function setStatus(s){var el=$("i-status");if(el)el.textContent=s}
 function loadScript(src){return new Promise(function(res,rej){
  var s=document.createElement("script");s.src=src;
- s.onload=res;s.onerror=function(){rej(new Error("offline"))};
+ var done=false;
+ var timer=setTimeout(function(){if(!done){done=true;
+  rej(new Error("timed out"))}},15000);
+ s.onload=function(){if(!done){done=true;clearTimeout(timer);res()}};
+ s.onerror=function(){if(!done){done=true;clearTimeout(timer);
+  rej(new Error("offline or blocked"))}};
  document.head.appendChild(s)})}
 async function handleFiles(files){
  if(!files||!files.length)return;
  preview=[];setStatus("Reading "+files.length+" file(s)…");
  var existing={};state.txns.forEach(function(t){existing[dedupeKey(t)]=true});
- var seen={};
+ var seen={},notes=[];
+ try{
  for(var f=0;f<files.length;f++){var file=files[f];
-  var accSel=$("i-acc").value;
+  var accSelEl=$("i-acc");
+  var accSel=accSelEl?accSelEl.value:"auto";
   var account=accSel==="auto"?guessAccount(file.name):accSel;
-  try{var txns=await parseFile(file,account);
+  if(file.size>10*1024*1024){
+   notes.push(file.name+": skipped — over 10 MB. Split it or export a shorter period.");
+   continue}
+  try{var stats={invalidDates:0};
+   var txns=await parseFile(file,account,stats);
+   if(!Array.isArray(txns))txns=[];
    txns.forEach(function(t){
     var key=dedupeKey(t);
     t._dup=!!(existing[key]||seen[key]);seen[key]=true;
-    t._old=t.date<state.settings.trackingStart;
+    t._old=t.date<TRACKING_START;
     t._idr=isIDR(t.desc);
     t._warn=!!t._warn||t.amount>1000000;
     t._include=!t._dup&&!t._old&&!t._warn&&!(t._idr&&state.settings.excludeIDR);
     preview.push(t)});
-   setStatus(file.name+": "+txns.length+" rows found.");
-  }catch(e){setStatus("Could not read "+file.name+": "+e.message)}}
- renderPreview()}
-async function parseFile(file,account){
+   notes.push(file.name+": "+txns.length+" rows found"+
+    (stats.invalidDates?", "+stats.invalidDates+" with unreadable dates skipped":"")+".");
+  }catch(e){notes.push("Could not read "+file.name+": "+
+    (e&&e.message?e.message:"unknown error")+
+    " Nothing was imported from this file.")}}
+ }catch(e){notes.push("Import stopped safely: "+(e&&e.message?e.message:e))}
+ setStatus(notes.join(" "));
+ try{renderPreview()}catch(e){reportError("Preview failed to render — nothing was imported.")}}
+async function parseFile(file,account,stats){
  var name=file.name.toLowerCase();
  if(/\.(csv|txt)$/.test(name)){
-  return rowsToTxns(splitDelimited(await file.text()),account)}
+  return rowsToTxns(splitDelimited(await file.text()),account,stats)}
  if(/\.(xls|xlsx)$/.test(name)){
   if(!window.XLSX){
    try{await loadScript("https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js")}
-   catch(e){throw new Error("Excel reader needs internet on first use. Connect and retry, or export CSV from your bank.")}}
+   catch(e){throw new Error("Excel reader couldn't load (needs internet on first use). Check connection, then choose the file again to retry — or export CSV from your bank.")}}
+  if(!window.XLSX)throw new Error("Excel reader didn't initialise. Choose the file again to retry.")
   var wb=XLSX.read(await file.arrayBuffer(),{type:"array",cellDates:true});
   var rows=[];
   wb.SheetNames.forEach(function(sn){
    var ws=wb.Sheets[sn];
    var arr=XLSX.utils.sheet_to_json(ws,{header:1,raw:false,defval:""});
    rows=rows.concat(arr)});
-  return rowsToTxns(rows,account)}
- if(/\.pdf$/.test(name))return parsePdf(file,account);
+  return rowsToTxns(rows,account,stats)}
+ if(/\.pdf$/.test(name))return parsePdf(file,account,stats);
  throw new Error("unsupported file type")}
-async function parsePdf(file,account){
+async function parsePdf(file,account,stats){
  if(!window.pdfjsLib){
   try{await loadScript("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js")}
-  catch(e){throw new Error("PDF reader needs internet on first use. Connect and retry.")}}
+  catch(e){throw new Error("PDF reader couldn't load (needs internet on first use). Check connection, then choose the file again to retry.")}}
+ if(!window.pdfjsLib)throw new Error("PDF reader didn't initialise. Choose the file again to retry.")
  pdfjsLib.GlobalWorkerOptions.workerSrc=
   "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
  var data=await file.arrayBuffer();
@@ -648,7 +757,7 @@ async function parsePdf(file,account){
   Object.keys(byY).sort(function(a,b){return b-a}).forEach(function(y){
    lines.push(byY[y].sort(function(a,b){return a.x-b.x})
     .map(function(i){return i.s}).join(" "))})}
- return pdfLinesToTxns(lines,account)}
+ return pdfLinesToTxns(lines,account,stats)}
 function askPassword(fname,retry){return new Promise(function(resolve){
  openModal("<h2>Statement password</h2><p class='muted'>"+
  (retry?"That password was incorrect. Try again for ":"")+esc(fname)+
@@ -661,7 +770,8 @@ function askPassword(fname,retry){return new Promise(function(resolve){
  $("pw-ok").onclick=function(){var v=$("pw").value;closeModal();resolve(v)}})}
 function renderPreview(){
  var host=$("i-preview");if(!host)return;
- if(!preview.length){host.innerHTML="";return}
+ if(!preview.length){host.innerHTML=
+  "<div class='empty'>No transactions found in that file. Check it's a statement export, then try again.</div>";return}
  var inc=preview.filter(function(t){return t._include});
  var dup=preview.filter(function(t){return t._dup}).length;
  var idr=preview.filter(function(t){return t._idr}).length;
@@ -669,7 +779,7 @@ function renderPreview(){
  host.innerHTML="<h3>Preview — "+preview.length+" rows ("+inc.length+" selected"+
   (dup?", "+dup+" duplicates":"")+(idr?", "+idr+" IDR":"")+
   (old?", "+old+" before tracking start":"")+")</h3>"+
- preview.map(function(t,i){
+ preview.slice(0,500).map(function(t,i){
   return "<div class='previewrow'>"+
   "<input type='checkbox' data-inc='"+i+"'"+(t._include?" checked":"")+">"+
   "<div style='flex:1;min-width:0'><div style='font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'>"+
@@ -680,6 +790,7 @@ function renderPreview(){
   (t._old?"<span class='tag grey'>old</span>":"")+
   (t._warn?"<span class='tag'>check amount</span>":"")+
   "<select data-cat='"+i+"'>"+catOptions(t.category)+"</select></div>"}).join("")+
+ (preview.length>500?"<p class='muted'>Showing first 500 of "+preview.length+" rows — selection counts cover all rows.</p>":"")+
  "<button id='i-go' style='width:100%;margin-top:14px'>Import "+inc.length+" transactions</button>";
  host.querySelectorAll("[data-inc]").forEach(function(cb){
   cb.onchange=function(){preview[+cb.getAttribute("data-inc")]._include=cb.checked;
@@ -693,6 +804,7 @@ function renderPreview(){
    return{id:uid(),date:t.date,desc:t.desc,amount:t.amount,category:t.category,
     type:t.type,account:t.account,
     excluded:!!(t._idr&&state.settings.excludeIDR)}});
+  if(!add.length){toast("Nothing selected to import");return}
   state.txns=state.txns.concat(add);save();preview=[];
   renderAll();switchTab("home");
   toast("Imported "+add.length+" transactions ✓")}}
@@ -702,7 +814,7 @@ function storageKB(){try{return Math.round((localStorage.getItem(KEY)||"").lengt
 function renderMore(){
  var sip=state.sip;
  var proj=sipProjection(+sip.monthly||0,+sip.pct||0,+sip.years||0,+sip.bonus||0);
- var maxV=proj.yearly.length?proj.yearly[proj.yearly.length-1].value:1;
+ var maxV=proj.yearly.length?Math.max(1,proj.yearly[proj.yearly.length-1].value):1;
  $("page-more").innerHTML=
  "<div class='card'><h2>Card dues</h2>"+
  Object.keys(CARD_DAYS).map(function(name){var d=state.cards[name]||{};
@@ -727,8 +839,9 @@ function renderMore(){
  "<button id='cat-save' style='margin-top:12px'>Save categories</button></div>"+
 
  "<div class='card'><h2>Goals</h2>"+
+ (state.goals.length?"":"<div class='empty'>No goals yet — add your first one below.</div>")+
  state.goals.map(function(g,i){
-  var pct=g.target>0?Math.min(100,g.saved/g.target*100):0;
+  var pct=g.target>0?Math.min(100,Math.max(0,safeNum(g.saved)/g.target*100)):0;
   return "<div class='catline'><div class='row spread'><b>"+esc(g.name)+"</b>"+
   "<span>"+fmt(g.saved||0)+(g.target?" <span class='muted'>/ "+fmt(g.target)+"</span>":"")+"</span></div>"+
   "<div class='bar'><div style='width:"+pct+"%;background:var(--gold)'></div></div>"+
@@ -746,8 +859,9 @@ function renderMore(){
  "<div class='grid' style='margin-top:12px'>"+
  "<div class='stat'><div class='label'>Invested</div><div class='value'>"+fmt(proj.invested)+"</div></div>"+
  "<div class='stat'><div class='label'>Projected value</div><div class='value pos'>"+fmt(proj.value)+"</div></div></div>"+
- "<div class='sipbar'>"+proj.yearly.map(function(y){
-  return "<div style='height:"+Math.max(3,y.value/maxV*100)+"%' title='Year "+y.year+"'></div>"}).join("")+"</div>"+
+ (proj.yearly.length?"<div class='sipbar'>"+proj.yearly.map(function(y){
+  return "<div style='height:"+Math.max(3,y.value/maxV*100)+"%' title='Year "+y.year+"'></div>"}).join("")+"</div>"
+ :"<div class='empty'>Set monthly SIP and years above to see a projection.</div>")+
  "<table><tr><th>Year</th><th>Invested</th><th>Value</th></tr>"+
  proj.yearly.map(function(y){return "<tr><td>"+y.year+"</td><td>"+fmt(y.invested)+
   "</td><td>"+fmt(y.value)+"</td></tr>"}).join("")+"</table>"+
@@ -765,12 +879,18 @@ function renderMore(){
  "<div class='card'><h2>Backup</h2>"+
  "<p class='muted'>Stored on this device: "+storageKB()+" KB · "+state.txns.length+" transactions. "+
  "Export regularly — clearing browser data erases Khata.</p>"+
+ (storageOK?"":"<p class='neg'><b>⚠ Storage is blocked in this browser session (private browsing?). "+
+ "Anything you add will vanish when you close this tab — export a backup before closing, "+
+ "and open Khata in a normal Safari tab.</b></p>")+
  "<div class='row'><button id='bk-json'>Export JSON</button>"+
  "<button class='secondary' id='bk-csv'>Export CSV</button></div>"+
  "<label>Restore from JSON backup</label>"+
  "<input id='bk-restore' type='file' accept='.json,application/json'>"+
  "<h3>Start fresh</h3><p class='muted'>Exports a backup first, then clears all data.</p>"+
- "<button class='danger' id='bk-fresh'>Export & clear everything</button></div>";
+ "<button class='danger' id='bk-fresh'>Export & clear everything</button></div>"+
+ "<div class='card'><h2>About</h2>"+
+ "<p class='muted'>Khata v"+APP_VERSION+" · tracking from "+fmtDate(TRACKING_START)+
+ " · salary cycle from the "+state.settings.salaryDay+"th · data stays on this device.</p></div>";
 
  $("due-save").onclick=function(){
   document.querySelectorAll("[data-due-amt]").forEach(function(el){
@@ -820,8 +940,8 @@ function renderMore(){
   var day=Math.min(28,Math.max(1,parseInt($("set-salaryday").value)||25));
   state.settings.salaryDay=day;
   state.settings.monthlyIncome=parseFloat($("set-income").value)||0;
-  if($("set-start").value)state.settings.trackingStart=$("set-start").value;
-  viewCycle=cycleFor(iso(new Date()),day);
+  state.settings.trackingStart=TRACKING_START;
+  viewCycle=defaultCycle();
   save();renderAll();toast("Settings saved ✓")};
  $("bk-json").onclick=function(){download("khata-backup.json",
   JSON.stringify(state,null,2),"application/json")};
@@ -834,19 +954,28 @@ function renderMore(){
   download("khata-transactions.csv",csv,"text/csv")};
  $("bk-restore").onchange=function(){
   var file=this.files[0];if(!file)return;
+  if(file.size>10*1024*1024){toast("That backup is over 10 MB — not a Khata backup");return}
   file.text().then(function(text){
-   try{var s=JSON.parse(text);
-    if(!s||!Array.isArray(s.txns)||!Array.isArray(s.categories))
-     throw new Error("bad backup");
-    s.version=2;state=Object.assign(defaultState(),s);
-    save();renderAll();toast("Backup restored ✓")}
-   catch(e){toast("That file isn't a Khata backup")}}) };
+   var rec;
+   try{rec=recoverState(text,defaultState())}catch(e){rec={corrupted:true}}
+   if(rec.corrupted||!rec.state){toast("That file isn't a Khata backup — nothing changed");return}
+   var restored=rec.state;
+   confirmModal("Restore backup?",
+    "This replaces current Khata data with "+restored.txns.length+
+    " transactions from the backup. Export current data first if unsure.",
+    "Restore",function(){
+     restored.version=2;
+     restored.settings.trackingStart=TRACKING_START;
+     state=restored;viewCycle=defaultCycle();
+     save();renderAll();toast("Backup restored ✓")})})
+  .catch(function(){toast("Could not read that file — nothing changed")})};
  $("bk-fresh").onclick=function(){
   confirmModal("Start fresh?","A JSON backup downloads first, then all Khata data on this device is cleared.",
    "Export & clear",function(){
     download("khata-backup.json",JSON.stringify(state,null,2),"application/json");
     setTimeout(function(){state=defaultState();
-     viewCycle=cycleFor(iso(new Date()),state.settings.salaryDay);
+     state.settings.startDec25Choice="fresh";
+     viewCycle=defaultCycle();
      save();renderAll();switchTab("home");toast("Fresh start ✓")},400)})}}
 function openGoalForm(i){
  var g=i==null?{name:"",target:"",saved:"",date:""}:state.goals[i];
@@ -869,22 +998,55 @@ function openGoalForm(i){
   if(i==null)state.goals.push(rec);else state.goals[i]=rec;
   save();closeModal();renderAll();toast("Goal saved ✓")}}
 function download(name,content,type){
+ try{
  var a=document.createElement("a");
  a.href=URL.createObjectURL(new Blob([content],{type:type}));
  a.download=name;document.body.appendChild(a);a.click();
  setTimeout(function(){URL.revokeObjectURL(a.href);a.remove()},500)}
+ catch(e){toast("Download blocked by the browser — try again in Safari.")}}
 /* ===== Navigation / init ===== */
 function switchTab(tab){
  document.querySelectorAll("nav#tabs button").forEach(function(b){
   b.classList.toggle("active",b.getAttribute("data-tab")===tab)});
  ["home","txns","import","more"].forEach(function(p){
   $("page-"+p).classList.toggle("active",p===tab)})}
-function renderAll(){renderHome();renderTxns();renderImport();renderMore()}
+function renderAll(){
+ [["Home",renderHome],["Transactions",renderTxns],
+  ["Import",renderImport],["More",renderMore]].forEach(function(pair){
+  try{pair[1]()}catch(e){
+   var el=$("page-"+({Home:"home",Transactions:"txns",Import:"import",More:"more"}[pair[0]]));
+   if(el)el.innerHTML="<div class='card'><h2>"+pair[0]+"</h2>"+
+    "<div class='empty'>This screen hit an error, but your data is safe. "+
+    "Export a backup from More, then reopen Khata.</div></div>";
+   reportError(pair[0]+" screen hit an error — your data is still here.")}})}
 document.querySelectorAll("nav#tabs button").forEach(function(b){
  b.onclick=function(){var tab=b.getAttribute("data-tab");
   if(tab==="add"){openTxnForm(null);return}
   switchTab(tab)}});
 renderAll();
+if(loadWarning)toast(loadWarning);
+if(!storageOK)toast("⚠ Storage blocked (private browsing?) — data won't save. Open in a normal Safari tab.");
+if(needsStartPrompt(state.txns,state.settings.startDec25Choice)){
+ var oldCount=state.txns.filter(function(t){return t.date<TRACKING_START}).length;
+ openModal("<h2>Start from 25 Dec?</h2>"+
+  "<p class='muted'>Khata now tracks from <b>"+fmtDate(TRACKING_START)+"</b>. "+
+  "You have "+oldCount+" transaction(s) from before that date. "+
+  "Nothing has been deleted.</p>"+
+  "<div class='row' style='margin-top:16px;flex-direction:column;align-items:stretch'>"+
+  "<button id='sd-fresh'>Start fresh from 25 Dec (export backup, clear transactions)</button>"+
+  "<button class='secondary' id='sd-keep'>Keep my data</button></div>"+
+  "<p class='muted'>Fresh start keeps your categories, budgets and goals. "+
+  "Either way, new imports skip rows before "+fmtDate(TRACKING_START)+".</p>");
+ $("sd-keep").onclick=function(){
+  state.settings.startDec25Choice="keep";save();closeModal();
+  toast("Keeping your data ✓")};
+ $("sd-fresh").onclick=function(){
+  download("khata-backup.json",JSON.stringify(state,null,2),"application/json");
+  setTimeout(function(){
+   state.txns=filterFromStart(state.txns,TRACKING_START);
+   state.settings.startDec25Choice="fresh";
+   viewCycle=defaultCycle();save();closeModal();renderAll();
+   toast("Fresh start from 25 Dec ✓")},400)}}
 if("serviceWorker" in navigator&&location.protocol==="https:"){
  navigator.serviceWorker.register("sw.js").catch(function(){})}
 </script>
