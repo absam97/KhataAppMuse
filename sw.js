@@ -1,0 +1,1 @@
+const C='khata-1';self.addEventListener('fetch',e=>{if(e.request.method!='GET')return;e.respondWith(caches.open(C).then(async c=>{try{let r=await fetch(e.request);if(r.ok)c.put(e.request,r.clone());return r}catch(x){return c.match(e.request)}}))});
