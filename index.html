@@ -172,41 +172,47 @@ function splitDelimited(text){
    else if(ch===best){out.push(cur.trim());cur=""}
    else cur+=ch}
   out.push(cur.trim());return out})}
+var AMOUNT_WARN=1000000;
 function makeTxn(date,desc,amount,isCredit,account){
  var cat=categorise(desc,isCredit);
  if(isCredit&&typeForCategory(cat)==="expense")cat="Other Income";
  return{date:date,desc:desc,amount:amount,category:cat,type:typeForCategory(cat),
-  account:account,excluded:isIDR(desc)}}
+  account:account,excluded:isIDR(desc),_warn:amount>AMOUNT_WARN}}
 function rowsToTxns(rows,account){
  if(!rows||!rows.length)return[];
  var headerIdx=-1,cols={};
- for(var i=0;i<Math.min(rows.length,15);i++){
-  var joined=rows[i].join(" ").toLowerCase();
-  if(/date/.test(joined)&&/(narration|description|particular|details|transaction)/.test(joined)){headerIdx=i;break}}
+ for(var i=0;i<Math.min(rows.length,40);i++){
+  var cells=rows[i].map(function(c){return String(c==null?"":c).toLowerCase().trim()});
+  var joined=cells.join(" | ");
+  var hasDate=cells.some(function(c){return /^date\b/.test(c)||/transaction date|txn date|posting date/.test(c)});
+  var hasDesc=/(narration|description|particular|details|merchant)/.test(joined);
+  var hasAmt=/(withdrawal|deposit|debit|credit|amount)/.test(joined);
+  if(hasDate&&hasDesc&&hasAmt){headerIdx=i;break}}
  var out=[];
  if(headerIdx>=0){
-  rows[headerIdx].forEach(function(h,idx){var s=String(h).toLowerCase();
-   if(/date/.test(s)&&cols.date==null)cols.date=idx;
-   else if(/narration|description|particular|details/.test(s)&&cols.desc==null)cols.desc=idx;
+  rows[headerIdx].forEach(function(h,idx){var s=String(h).toLowerCase().trim();
+   if(/ref|chq|cheque|balance|value dt|value date|closing|opening/.test(s))return;
+   if((/^date\b/.test(s)||/transaction date|txn date|posting date/.test(s))&&cols.date==null)cols.date=idx;
+   else if(/narration|description|particular|details|merchant/.test(s)&&cols.desc==null)cols.desc=idx;
    else if(/withdrawal|debit/.test(s)&&cols.debit==null)cols.debit=idx;
    else if(/deposit|credit/.test(s)&&cols.credit==null)cols.credit=idx;
    else if(/amount/.test(s)&&cols.amount==null)cols.amount=idx});
   for(var r=headerIdx+1;r<rows.length;r++){var row=rows[r];
-   var date=parseDate(row[cols.date]);
+   var date=cols.date!=null?parseDate(row[cols.date]):null;
    var desc=cols.desc!=null?String(row[cols.desc]||"").trim():"";
    if(!date||!desc)continue;
+   if(/^(total|opening balance|closing balance|statement summary)/i.test(desc))continue;
    var debit=cols.debit!=null?parseAmount(row[cols.debit]):null;
    var credit=cols.credit!=null?parseAmount(row[cols.credit]):null;
    var amount=null,isCredit=false;
    if(debit!=null&&debit!==0){amount=Math.abs(debit)}
    else if(credit!=null&&credit!==0){amount=Math.abs(credit);isCredit=true}
-   else if(cols.amount!=null){var raw=String(row[cols.amount]||"");
+   else if(cols.amount!=null&&cols.debit==null&&cols.credit==null){
+    var raw=String(row[cols.amount]||"");
     var amt=parseAmount(raw);
     if(amt!=null&&amt!==0){amount=Math.abs(amt);
-     isCredit=/\bcr\b/i.test(raw)||amt<0&&account!=="Savings"&&false;
-     if(/\bcr\b/i.test(raw))isCredit=true;
-     else if(/\bdr\b/i.test(raw))isCredit=false;
-     else isCredit=false}}
+     isCredit=/\bcr\b/i.test(raw);
+     if(/\bdr\b/i.test(raw))isCredit=false}}
    if(amount==null)continue;
    out.push(makeTxn(date,desc,amount,isCredit,account))}}
  else{
@@ -214,9 +220,12 @@ function rowsToTxns(rows,account){
    row.forEach(function(cell){var c=String(cell==null?"":cell).trim();if(!c)return;
     var d=parseDate(c);
     if(!date&&d&&/\d/.test(c)&&c.length<=12){date=d;return}
-    if(amount==null&&/^-?[\d,]+\.?\d*\s*(cr|dr)?$/i.test(c.replace(/₹/g,""))){
-     var a=parseAmount(c);if(a!=null){amount=Math.abs(a);isCredit=/cr/i.test(c);return}}
-    parts.push(c)});
+    var digits=c.replace(/[₹,\s]/g,"");
+    var isRef=/^\d{9,}$/.test(digits);
+    if(amount==null&&!isRef&&/^-?[\d,]+\.?\d*\s*(cr|dr)?$/i.test(c.replace(/₹/g,""))){
+     var a=parseAmount(c);
+     if(a!=null&&Math.abs(a)<=AMOUNT_WARN){amount=Math.abs(a);isCredit=/cr/i.test(c);return}}
+    if(!isRef)parts.push(c)});
    if(date&&amount!=null&&parts.length)
     out.push(makeTxn(date,parts.join(" "),amount,isCredit,account))})}
  return out}
@@ -502,7 +511,8 @@ async function handleFiles(files){
     t._dup=!!(existing[key]||seen[key]);seen[key]=true;
     t._old=t.date<state.settings.trackingStart;
     t._idr=isIDR(t.desc);
-    t._include=!t._dup&&!t._old&&!(t._idr&&state.settings.excludeIDR);
+    t._warn=!!t._warn||t.amount>1000000;
+    t._include=!t._dup&&!t._old&&!t._warn&&!(t._idr&&state.settings.excludeIDR);
     preview.push(t)});
    setStatus(file.name+": "+txns.length+" rows found.");
   }catch(e){setStatus("Could not read "+file.name+": "+e.message)}}
@@ -590,6 +600,7 @@ function renderPreview(){
   (t._dup?"<span class='tag grey'>duplicate</span>":"")+
   (t._idr?"<span class='tag'>IDR</span>":"")+
   (t._old?"<span class='tag grey'>old</span>":"")+
+  (t._warn?"<span class='tag'>check amount</span>":"")+
   "<select data-cat='"+i+"'>"+catOptions(t.category)+"</select></div>"}).join("")+
  "<button id='i-go' style='width:100%;margin-top:14px'>Import "+inc.length+" transactions</button>";
  host.querySelectorAll("[data-inc]").forEach(function(cb){
