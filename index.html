@@ -201,7 +201,8 @@ function rowsToTxns(rows,account){
    var date=cols.date!=null?parseDate(row[cols.date]):null;
    var desc=cols.desc!=null?String(row[cols.desc]||"").trim():"";
    if(!date||!desc)continue;
-   if(/^(total|opening balance|closing balance|statement summary)/i.test(desc))continue;
+   if(/statement summary|opening balance|closing balance|opening bal\b|closing bal\b|dr count|cr count|^total\b/i.test(desc))continue;
+   if(/statement summary|dr count|cr count/i.test(row.join(" ")))continue;
    var debit=cols.debit!=null?parseAmount(row[cols.debit]):null;
    var credit=cols.credit!=null?parseAmount(row[cols.credit]):null;
    var amount=null,isCredit=false;
@@ -249,10 +250,81 @@ function parseQuickAdd(text){
  var isCredit=/received|salary|credited/i.test(text);
  return{amount:amount,desc:String(text).trim(),
   category:categorise(text,isCredit),isCredit:isCredit}}
+/* ===== PDF statement text-line parsing =====
+   Formats seen on Abdul's real statements:
+   - Scapia Federal Bank: "VISA 25-08-2026 · 10:31 Merchant ₹2,739.10 274"
+     (trailing integer = coins), credits "+₹60,140.82" with Payment/Refund tag.
+   - HDFC Diners card: "20/09/2026| 14:55 MERCHANT + 12 ₹ 627.00"
+     (+12 = reward points, NOT amount/credit), payment "+ ₹ 8,688.00" = credit.
+   Summary boxes (TOTAL AMOUNT DUE, limits, GSTIN, billing cycle) never import. */
+var PDF_JUNK=/total amount due|minimum due|minimum amount due|total credit limit|available credit limit|available cash limit|billing period|billing cycle|gstin|invoice no|reward points|points expiring|opening balance|closing balance|statement summary|past dues|over limit|current dues|finance charges|purchases\/debit|credits received|your transactions|domestic transactions|international transactions|date & time|transaction description|hsn code|credit card statement|statement of accounts|dr count|cr count/i;
+function detectPdfFormat(lines){
+ var all=(lines||[]).join("\n").toLowerCase();
+ if(/scapia|federal bank/.test(all))return "scapia";
+ if(/diners|domestic transactions|hdfc bank cards|hdfc.*credit card/.test(all))
+  return "hdfc-card";
+ return "generic"}
+function pdfLinesToTxns(lines,account){
+ var format=detectPdfFormat(lines),out=[];
+ (lines||[]).forEach(function(rawLine){
+  var line=String(rawLine||"").replace(/\s+/g," ").trim();
+  if(!line||PDF_JUNK.test(line))return;
+  var dm=line.match(/(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4}|\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2}\b|\d{1,2}[\s\-][A-Za-z]{3,9}[\s\-]\d{2,4})/);
+  if(!dm)return;
+  var date=parseDate(dm[1]);if(!date)return;
+  var rest=line.slice(line.indexOf(dm[1])+dm[1].length);
+  /* Amount: prefer ₹-prefixed decimal (rewards/coins are bare integers and
+     are never ₹-prefixed). A + directly before ₹ means credit; a + before
+     a bare integer is reward points and must not flip the sign. */
+  var amount=null,isCredit=false,amtText="";
+  var rupee=[],m,re=/([+-])?\s*₹\s*([\d,]+\.\d{2})/g;
+  while((m=re.exec(rest))!==null)rupee.push(m);
+  if(rupee.length){
+   var last=rupee[rupee.length-1];
+   amount=parseAmount(last[2]);amtText=last[0];
+   isCredit=last[1]==="+";
+  }else{
+   var decimals=rest.match(/[+-]?[\d,]+\.\d{2}\s*(?:Cr|Dr|CR|DR)?/g);
+   if(!decimals||!decimals.length)return;
+   /* Card formats: last decimal is the amount (coins/rewards are integers).
+      Generic (e.g. savings PDF): second-to-last, last is running balance. */
+   amtText=(format==="generic"&&decimals.length>1)
+    ?decimals[decimals.length-2]:decimals[decimals.length-1];
+   amount=parseAmount(amtText);
+   isCredit=/^\+/.test(amtText.trim())||/\bcr\b/i.test(amtText)}
+  if(amount==null||amount===0)return;
+  amount=Math.abs(amount);
+  if(/\b(payment|refund)\b/i.test(rest)&&format!=="generic")isCredit=true;
+  var desc=rest
+   .replace(/^\s*[|·•\-]?\s*\d{1,2}:\d{2}(:\d{2})?\s*/,"")
+   .replace(/([+-])?\s*₹\s*[\d,]+\.\d{2}/g,"")
+   .replace(/[+-]?[\d,]+\.\d{2}\s*(?:Cr|Dr|CR|DR)?/g,"")
+   .replace(/\(\s*ref#?[^)]*\)/gi,"")
+   .replace(/\bref#?\s*\S+/gi,"")
+   .replace(/\[\s*(payment|refund)\s*\]/gi,"")
+   .replace(/\b(payment|refund)\b/gi,function(w){
+     return /bill payment|cc payment/i.test(rest)?w:""})
+   .replace(/\+\s*\d+\s*$/,"")          /* trailing reward points */
+   .replace(/\s+\d{1,6}\s*$/,"")       /* trailing coins */
+   .replace(/^(visa|rupay|mastercard)\b/i,"")
+   .replace(/[|·•]/g," ")
+   .replace(/\s+/g," ").trim();
+  /* Leading card-network token may sit before the date (Scapia rows). */
+  if(desc.length<3)return;
+  if(/^(total|opening|closing|balance|summary)\b/i.test(desc))return;
+  desc=desc.replace(/\s+(payment|refund)$/i,"").trim();
+  var t=makeTxn(date,desc,amount,isCredit,account);
+  if(isCredit&&/bill payment|bppy|cc payment|card payment/i.test(desc)){
+   t.category="Card Payment";t.type="transfer"}
+  else if(isCredit&&/refund/i.test(line)){
+   t.category="Other Income";t.type="income"}
+  out.push(t)});
+ return out}
 var KhataCore={cycleFor:cycleFor,shiftCycle:shiftCycle,parseDate:parseDate,
  parseAmount:parseAmount,categorise:categorise,isIDR:isIDR,
  splitDelimited:splitDelimited,rowsToTxns:rowsToTxns,dedupeKey:dedupeKey,
- totals:totals,sipProjection:sipProjection,parseQuickAdd:parseQuickAdd,fmt:fmt};
+ totals:totals,sipProjection:sipProjection,parseQuickAdd:parseQuickAdd,fmt:fmt,
+ detectPdfFormat:detectPdfFormat,pdfLinesToTxns:pdfLinesToTxns};
 if(typeof module!=="undefined"&&module.exports)module.exports=KhataCore;
 /* ===== App state ===== */
 var KEY="khata_v2";
@@ -556,23 +628,11 @@ async function parsePdf(file,account){
   var byY={};
   tc.items.forEach(function(it){
    var y=Math.round(it.transform[5]);
-   (byY[y]=byY[y]||[]).push(it.str)});
+   (byY[y]=byY[y]||[]).push({x:it.transform[4],s:it.str})});
   Object.keys(byY).sort(function(a,b){return b-a}).forEach(function(y){
-   lines.push(byY[y].join(" "))})}
- var out=[];
- lines.forEach(function(line){
-  var dm=line.match(/(\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}|\d{1,2}[\s\-][A-Za-z]{3,9}[\s\-]\d{2,4})/);
-  if(!dm)return;var date=parseDate(dm[1]);if(!date)return;
-  var amounts=line.match(/-?[\d,]+\.\d{2}\s*(Cr|Dr|CR|DR)?/g);
-  if(!amounts||!amounts.length)return;
-  var rawAmt=amounts[amounts.length>1?amounts.length-2:0];
-  var amt=parseAmount(rawAmt);if(amt==null||amt===0)return;
-  var isCredit=/cr/i.test(rawAmt);
-  var desc=line.replace(dm[1],"").replace(/-?[\d,]+\.\d{2}\s*(Cr|Dr|CR|DR)?/g,"")
-   .replace(/\s+/g," ").trim();
-  if(desc.length<3)return;
-  out.push(makeTxn(date,desc,Math.abs(amt),isCredit,account))});
- return out}
+   lines.push(byY[y].sort(function(a,b){return a.x-b.x})
+    .map(function(i){return i.s}).join(" "))})}
+ return pdfLinesToTxns(lines,account)}
 function askPassword(fname){return new Promise(function(resolve){
  openModal("<h2>Statement password</h2><p class='muted'>"+esc(fname)+
  " is password-protected. The password is used only in memory on this device and never saved or sent.</p>"+
