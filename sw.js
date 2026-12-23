@@ -1,1 +1,10 @@
-const C='khata-1';self.addEventListener('fetch',e=>{if(e.request.method!='GET')return;e.respondWith(caches.open(C).then(async c=>{try{let r=await fetch(e.request);if(r.ok)c.put(e.request,r.clone());return r}catch(x){return c.match(e.request)}}))});
+const C='khata-v2';
+self.addEventListener('install',e=>{self.skipWaiting()});
+self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});
+self.addEventListener('fetch',e=>{
+ if(e.request.method!=='GET')return;
+ e.respondWith(fetch(e.request).then(r=>{
+  if(r.ok&&new URL(e.request.url).origin===location.origin){
+   const copy=r.clone();caches.open(C).then(c=>c.put(e.request,copy));}
+  return r;
+ }).catch(()=>caches.match(e.request)))});
