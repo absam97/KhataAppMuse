@@ -8,7 +8,8 @@
 <meta name="apple-mobile-web-app-title" content="Khata">
 <title>Khata — Salary-Cycle Money Tracker</title>
 <style>
-:root{--bg:#0b1712;--card:#12241b;--card2:#173023;--line:#234233;--text:#eef6f0;--muted:#a7bab0;--accent:#3ecf92;--gold:#e0a32e;--red:#ff8a80;--radius:16px}
+:root{--bg:#0b1712;--card:#12241b;--card2:#173023;--line:#234233;--text:#eef6f0;--muted:#a7bab0;--accent:#3ecf92;--gold:#e0a32e;--red:#ff8a80;--radius:16px;--input:#0e2016;--nav:rgba(10,24,17,.97);--modal:#132a1e;--stat:rgba(255,255,255,.04);--barbg:rgba(255,255,255,.08);--linesoft:rgba(255,255,255,.06);--tagbg:#3a2c08;--taggrey:#26332b;--btntext:#06251a;--dangerbg:#5a1f1c;--dangertext:#ffd9d4}
+html[data-theme="light"]{--bg:#f7f3ea;--card:#fffdf7;--card2:#ffffff;--line:#cfdcc9;--text:#123524;--muted:#52665a;--accent:#0d6e4f;--gold:#9a6a08;--red:#b3261e;--input:#ffffff;--nav:rgba(255,253,247,.97);--modal:#fffdf7;--stat:rgba(13,110,79,.06);--barbg:rgba(18,53,36,.12);--linesoft:rgba(18,53,36,.1);--tagbg:#f3e2b3;--taggrey:#e3e8e0;--btntext:#ffffff;--dangerbg:#f6d7d4;--dangertext:#7a1710}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;padding:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;overflow-x:hidden}
 body{padding-bottom:calc(92px + env(safe-area-inset-bottom))}
@@ -25,58 +26,78 @@ main{max-width:900px;margin:0 auto;padding:12px 14px 24px}
 .spread{justify-content:space-between}
 .grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
 @media(min-width:700px){.grid{grid-template-columns:repeat(4,1fr)}}
-.stat{background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:14px;padding:12px}
+.stat{background:var(--stat);border:1px solid var(--line);border-radius:14px;padding:12px}
 .stat .label{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.6px}
 .stat .value{font-size:21px;font-weight:700;margin-top:4px;word-break:break-word}
 .pos{color:var(--accent)}.neg{color:var(--red)}.gold{color:var(--gold)}
-button{background:var(--accent);color:#06251a;border:0;border-radius:12px;padding:12px 16px;font-size:15px;font-weight:700;cursor:pointer;min-height:48px;font-family:inherit}
+button{background:var(--accent);color:var(--btntext);border:0;border-radius:12px;padding:12px 16px;font-size:15px;font-weight:700;cursor:pointer;min-height:48px;font-family:inherit}
 button.secondary{background:transparent;color:var(--text);border:1px solid var(--line)}
-button.danger{background:#5a1f1c;color:#ffd9d4}
+button.danger{background:var(--dangerbg);color:var(--dangertext)}
 button.small{padding:8px 12px;min-height:40px;font-size:14px}
 button:active{transform:scale(.98)}
-input,select,textarea{width:100%;background:#0e2016;color:var(--text);border:1px solid var(--line);border-radius:12px;padding:12px;font-size:16px;min-height:48px;font-family:inherit}
+input,select,textarea{width:100%;background:var(--input);color:var(--text);border:1px solid var(--line);border-radius:12px;padding:12px;font-size:16px;min-height:48px;font-family:inherit}
 label{font-size:13px;color:var(--muted);display:block;margin:10px 0 5px}
 .field{flex:1 1 140px}
-.bar{height:10px;background:rgba(255,255,255,.08);border-radius:6px;overflow:hidden;margin-top:6px}
+.bar{height:10px;background:var(--barbg);border-radius:6px;overflow:hidden;margin-top:6px}
 .bar>div{height:100%;border-radius:6px;transition:width .3s}
-.catline{padding:10px 0;border-bottom:1px solid rgba(255,255,255,.06)}
+.catline{padding:10px 0;border-bottom:1px solid var(--linesoft)}
 .catline:last-child{border-bottom:0}
 .dot{width:12px;height:12px;border-radius:50%;display:inline-block;flex:0 0 auto}
-.txn{display:flex;gap:10px;align-items:center;padding:12px 4px;border-bottom:1px solid rgba(255,255,255,.06);cursor:pointer}
+.txn{display:flex;gap:10px;align-items:center;padding:12px 4px;border-bottom:1px solid var(--linesoft);cursor:pointer}
 .txn:last-child{border-bottom:0}
 .txn .desc{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:52vw}
 .txn .meta{font-size:12px;color:var(--muted);margin-top:2px}
 .txn .amt{margin-left:auto;font-weight:700;white-space:nowrap}
 .chip{display:inline-block;padding:2px 8px;border-radius:20px;font-size:11px;font-weight:700;color:#0b1712}
 .muted{color:var(--muted);font-size:13px}
-nav#tabs{position:fixed;left:0;right:0;bottom:0;background:rgba(10,24,17,.97);border-top:1px solid var(--line);display:flex;padding:8px 6px calc(8px + env(safe-area-inset-bottom));z-index:50}
+nav#tabs{position:fixed;left:0;right:0;bottom:0;background:var(--nav);border-top:1px solid var(--line);display:flex;padding:8px 6px calc(8px + env(safe-area-inset-bottom));z-index:50}
 nav#tabs button{flex:1;background:transparent;color:var(--muted);font-size:13px;padding:8px 2px;min-height:54px;border-radius:12px;line-height:1.5}
 nav#tabs button.active{color:var(--accent);background:rgba(62,207,146,.12)}
 nav#tabs button.add{background:var(--gold);color:#2a1c00;font-size:15px;margin:0 4px}
 .modalwrap{position:fixed;inset:0;background:rgba(0,0,0,.65);display:none;align-items:flex-end;justify-content:center;z-index:100}
 .modalwrap.open{display:flex}
-.modal{background:#132a1e;border:1px solid var(--line);border-radius:20px 20px 0 0;width:100%;max-width:640px;max-height:92vh;overflow-y:auto;padding:20px 18px calc(20px + env(safe-area-inset-bottom))}
+.modal{background:var(--modal);border:1px solid var(--line);border-radius:20px 20px 0 0;width:100%;max-width:640px;max-height:92vh;overflow-y:auto;padding:20px 18px calc(20px + env(safe-area-inset-bottom))}
 @media(min-width:700px){.modalwrap{align-items:center}.modal{border-radius:20px}}
 .modal h2{margin:0 0 6px}
 #toast{position:fixed;left:50%;transform:translateX(-50%) translateY(20px);bottom:calc(104px + env(safe-area-inset-bottom));background:#eaf3ed;color:#0b1712;padding:12px 18px;border-radius:12px;font-weight:600;opacity:0;pointer-events:none;transition:.25s;z-index:200;max-width:92vw;text-align:center}
 #toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
-.previewrow{display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid rgba(255,255,255,.06)}
+.previewrow{display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--linesoft)}
 .previewrow input[type=checkbox]{width:26px;height:26px;flex:0 0 auto;accent-color:var(--accent)}
 .previewrow select{width:auto;min-height:40px;padding:6px;font-size:14px}
-.tag{font-size:11px;padding:2px 7px;border-radius:10px;background:#3a2c08;color:var(--gold);font-weight:700;white-space:nowrap}
-.tag.grey{background:#26332b;color:var(--muted)}
+.tag{font-size:11px;padding:2px 7px;border-radius:10px;background:var(--tagbg);color:var(--gold);font-weight:700;white-space:nowrap}
+.tag.grey{background:var(--taggrey);color:var(--muted)}
 .sipbar{display:flex;align-items:flex-end;gap:4px;height:110px;margin-top:12px}
 .sipbar div{flex:1;background:linear-gradient(180deg,var(--accent),#0d6e4f);border-radius:5px 5px 0 0;min-height:3px}
 table{width:100%;border-collapse:collapse;font-size:14px}
-td,th{padding:7px 4px;text-align:right;border-bottom:1px solid rgba(255,255,255,.06)}
+td,th{padding:7px 4px;text-align:right;border-bottom:1px solid var(--linesoft)}
 td:first-child,th:first-child{text-align:left}
 .empty{text-align:center;color:var(--muted);padding:26px 10px}
 .checkrow{display:flex;gap:10px;align-items:center;margin:12px 0}
 .checkrow input{width:24px;height:24px;accent-color:var(--accent)}
+header .headrow{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+#theme-toggle{min-height:44px;padding:8px 14px}
+#calc-fab{position:fixed;right:16px;bottom:calc(104px + env(safe-area-inset-bottom));z-index:60;width:58px;height:58px;border-radius:50%;font-size:26px;padding:0;box-shadow:0 6px 20px rgba(0,0,0,.35)}
+#calcwrap{position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;align-items:flex-end;justify-content:center;z-index:150}
+#calcwrap.open{display:flex}
+.calcbox{background:var(--modal);color:var(--text);border:1px solid var(--line);border-radius:20px 20px 0 0;width:100%;max-width:420px;padding:18px 16px calc(18px + env(safe-area-inset-bottom))}
+@media(min-width:700px){#calcwrap{align-items:center}.calcbox{border-radius:20px}}
+#calc-display{background:var(--input);border:1px solid var(--line);border-radius:14px;padding:16px;font-size:30px;font-weight:700;text-align:right;min-height:70px;word-break:break-all}
+#calc-result{color:var(--muted);text-align:right;min-height:22px;margin:4px 2px 10px;font-size:15px}
+.calcgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.calcgrid button{min-height:58px;font-size:20px;background:var(--stat);color:var(--text);border:1px solid var(--line)}
+.calcgrid button.op{color:var(--accent);font-weight:800}
+.calcgrid button.eq{background:var(--accent);color:var(--btntext)}
+.piewrap{display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+.pielegend{flex:1 1 220px;min-width:200px}
+.pielegend .catline{padding:7px 0}
+.statuschip{display:inline-block;padding:2px 9px;border-radius:20px;font-size:11px;font-weight:800;background:var(--taggrey);color:var(--muted)}
+.statuschip.paid{background:var(--accent);color:var(--btntext)}
+.statuschip.partial{background:var(--tagbg);color:var(--gold)}
 </style>
 </head>
 <body>
-<header><h1>Khata<span>.</span></h1><p>Salary-cycle money tracker · tracking from 25 Dec 2026 · data stays on this device</p></header>
+<header><div class="headrow"><div><h1>Khata<span>.</span></h1><p>Salary-cycle money tracker · tracking from 25 Dec 2026 · data stays on this device</p></div>
+<button id="theme-toggle" class="secondary" type="button" aria-label="Toggle light or dark theme">☀️ Light</button></div></header>
 <main>
 <section id="page-home" class="page active"></section>
 <section id="page-txns" class="page"></section>
@@ -91,6 +112,13 @@ td:first-child,th:first-child{text-align:left}
 <button data-tab="more">⚙️<br>More</button>
 </nav>
 <div id="modalwrap" class="modalwrap"><div class="modal" id="modal"></div></div>
+<button id="calc-fab" type="button" aria-label="Open calculator">🧮</button>
+<div id="calcwrap"><div class="calcbox" role="dialog" aria-label="Calculator">
+<div class="row spread"><h2 style="margin:0">Calculator</h2><button class="secondary small" id="calc-close" type="button">✕ Close</button></div>
+<div id="calc-display" style="margin-top:12px">0</div><div id="calc-result"></div>
+<div class="calcgrid" id="calc-grid"></div>
+<button id="calc-use" style="width:100%;margin-top:12px">Use amount</button>
+</div></div>
 <div id="toast"></div>
 <script>
 "use strict";
@@ -98,7 +126,7 @@ td:first-child,th:first-child{text-align:left}
 var CATEGORY_COLORS={"Groceries":"#5b8c5a","Eating Out":"#d97b29","Transport/Fuel":"#1d5fa8","Shopping":"#b0527a","Bills & Utilities":"#e0a32e","Rent/Home":"#4a6fa5","Health":"#c2504a","Travel":"#2a9d8f","Entertainment":"#7a5fb0","Subscriptions":"#3a8ea5","Family/People":"#8a7a3a","Investments":"#0d6e4f","Other":"#708090","Salary":"#3ecf92","Bonus":"#e8b34b","Other Income":"#2a9d8f","Card Payment":"#4a6fa5","People Transfer":"#946b9e"};
 var COLOR_ROTATION=["#0d6e4f","#e0a32e","#1d5fa8","#c2504a","#7a5fb0","#2a9d8f","#d97b29","#5b8c5a","#b0527a","#4a6fa5","#8a7a3a","#3a8ea5"];
 var TRACKING_START="2026-12-25";
-var APP_VERSION="2.1";
+var APP_VERSION="2.2";
 function safeNum(n){n=Number(n);return isFinite(n)?n:0}
 function isValidISODate(s){if(!/^\d{4}-\d{2}-\d{2}$/.test(String(s||"")))return false;
  var p=String(s).split("-"),y=+p[0],m=+p[1],d=+p[2];
@@ -117,7 +145,8 @@ function sanitizeTxns(txns){if(!Array.isArray(txns))return[];
    desc:String(t.desc||"(no description)"),amount:Math.abs(Number(t.amount)),
    category:String(t.category||"Other"),
    type:["income","expense","transfer"].indexOf(t.type)>=0?t.type:"expense",
-   account:String(t.account||"Savings"),excluded:!!t.excluded}})}
+   account:String(t.account||"Savings"),excluded:!!t.excluded,
+   card:t.card?String(t.card):""}})}
 /* Corrupted-storage recovery: never throws. Returns {state,corrupted,raw}. */
 function recoverState(raw,defaults){
  if(raw==null||raw==="")return{state:defaults,corrupted:false,raw:null};
@@ -279,6 +308,100 @@ function totals(txns,cycle){var income=0,spent=0;
   if(t.type==="income")income+=safeNum(t.amount);
   else if(t.type==="expense")spent+=safeNum(t.amount)});
  return{income:income,spent:spent}}
+/* Income is ALWAYS Salary + Bonus + Other Income summed. Expected salary
+   (settings) only fills the Salary slot when no Salary credit is recorded
+   yet in the cycle — adding Other Income (e.g. previous balance) must
+   never replace the salary. */
+function incomeBreakdown(txns,cycle,expectedSalary){
+ var salary=0,bonus=0,other=0;
+ (txns||[]).forEach(function(t){if(!t||t.excluded||t.type!=="income")return;
+  if(cycle&&(t.date<cycle.start||t.date>cycle.end))return;
+  if(t.category==="Salary")salary+=safeNum(t.amount);
+  else if(t.category==="Bonus")bonus+=safeNum(t.amount);
+  else other+=safeNum(t.amount)});
+ var expectedApplied=0;
+ if(salary===0&&safeNum(expectedSalary)>0)expectedApplied=safeNum(expectedSalary);
+ return{salary:salary,bonus:bonus,other:other,
+  expectedSalary:expectedApplied,
+  total:salary+bonus+other+expectedApplied}}
+function categorySpend(txns,cycle){var map={},total=0;
+ (txns||[]).forEach(function(t){if(!t||t.excluded||t.type!=="expense")return;
+  if(cycle&&(t.date<cycle.start||t.date>cycle.end))return;
+  map[t.category]=(map[t.category]||0)+safeNum(t.amount);
+  total+=safeNum(t.amount)});
+ return Object.keys(map).map(function(name){
+  return{name:name,amount:map[name],
+   pct:total>0?map[name]/total*100:0}})
+  .sort(function(a,b){return b.amount-a.amount})}
+/* Pie slices with cumulative angles (degrees, starting at -90). */
+function pieSlices(data){var total=0;
+ (data||[]).forEach(function(d){total+=safeNum(d.amount)});
+ var angle=-90;
+ return (data||[]).map(function(d){
+  var sweep=total>0?safeNum(d.amount)/total*360:0;
+  var slice={name:d.name,amount:safeNum(d.amount),
+   pct:total>0?safeNum(d.amount)/total*100:0,
+   start:angle,end:angle+sweep};
+  angle+=sweep;return slice})}
+/* Card billing-cycle status. Payments are Card Payment transfers tagged
+   with card=name (Pay bill), or imported on the card account itself,
+   dated inside the current card cycle. */
+function cardStatus(txns,name,cycleDay,today,due){
+ var cc=cycleFor(today,cycleDay),spend=0,paid=0;
+ (txns||[]).forEach(function(t){if(!t||t.excluded)return;
+  if(t.date<cc.start||t.date>cc.end)return;
+  if(t.account===name&&t.type==="expense")spend+=safeNum(t.amount);
+  if(t.type==="transfer"&&t.category==="Card Payment"&&
+     (t.card===name||(!t.card&&t.account===name)))
+   paid+=safeNum(t.amount)});
+ var dueAmount=due?safeNum(due.dueAmount):0;
+ var base=dueAmount>0?dueAmount:spend;
+ var outstanding=Math.max(0,base-paid);
+ var status=base<=0?"none":(paid>=base?"paid":(paid>0?"partial":"unpaid"));
+ return{cycle:cc,spend:spend,paid:paid,dueAmount:dueAmount,
+  dueDate:due&&due.dueDate?due.dueDate:"",
+  base:base,outstanding:outstanding,status:status}}
+/* Safe calculator evaluator: + - × ÷ % (postfix percent), parentheses,
+   decimals, unary minus. No eval(). Returns null on invalid input. */
+function calcEval(expr){
+ var s=String(expr||"").replace(/×/g,"*").replace(/÷/g,"/")
+  .replace(/−/g,"-").replace(/,/g,"").trim();
+ if(!s||!/^[0-9.+\-*/()%\s]+$/.test(s))return null;
+ var tokens=[],i=0;
+ while(i<s.length){var ch=s[i];
+  if(ch===" "){i++;continue}
+  if(/[0-9.]/.test(ch)){var num="";
+   while(i<s.length&&/[0-9.]/.test(s[i]))num+=s[i++];
+   if((num.match(/\./g)||[]).length>1)return null;
+   var v=parseFloat(num);if(!isFinite(v))return null;
+   tokens.push({t:"num",v:v});continue}
+  tokens.push({t:ch});i++}
+ var pos=0;
+ function peek(){return tokens[pos]}
+ function parseExpr(){var v=parseTerm();if(v==null)return null;
+  while(peek()&&(peek().t==="+"||peek().t==="-")){
+   var op=tokens[pos++].t,r=parseTerm();if(r==null)return null;
+   v=op==="+"?v+r:v-r}
+  return v}
+ function parseTerm(){var v=parseFactor();if(v==null)return null;
+  while(peek()&&(peek().t==="*"||peek().t==="/")){
+   var op=tokens[pos++].t,r=parseFactor();if(r==null)return null;
+   if(op==="/"&&r===0)return null;
+   v=op==="*"?v*r:v/r}
+  return v}
+ function parseFactor(){var tok=peek();if(!tok)return null;
+  var v;
+  if(tok.t==="-"){pos++;v=parseFactor();if(v==null)return null;v=-v}
+  else if(tok.t==="+"){pos++;v=parseFactor();if(v==null)return null}
+  else if(tok.t==="("){pos++;v=parseExpr();if(v==null)return null;
+   if(!peek()||peek().t!==")")return null;pos++}
+  else if(tok.t==="num"){pos++;v=tok.v}
+  else return null;
+  while(peek()&&peek().t==="%"){pos++;v=v/100}
+  return v}
+ var out=parseExpr();
+ if(out==null||pos!==tokens.length||!isFinite(out))return null;
+ return Math.round(out*100)/100}
 function sipProjection(monthly,annualPct,years,bonus){
  monthly=Math.max(0,safeNum(monthly));bonus=Math.max(0,safeNum(bonus));
  annualPct=Math.min(50,Math.max(-20,safeNum(annualPct)));
@@ -394,7 +517,9 @@ var KhataCore={cycleFor:cycleFor,shiftCycle:shiftCycle,daysBetween:daysBetween,p
  loadPdfDocument:loadPdfDocument,TRACKING_START:TRACKING_START,
  APP_VERSION:APP_VERSION,safeNum:safeNum,isValidISODate:isValidISODate,
  filterFromStart:filterFromStart,needsStartPrompt:needsStartPrompt,
- sanitizeTxns:sanitizeTxns,recoverState:recoverState};
+ sanitizeTxns:sanitizeTxns,recoverState:recoverState,
+ incomeBreakdown:incomeBreakdown,categorySpend:categorySpend,
+ pieSlices:pieSlices,cardStatus:cardStatus,calcEval:calcEval};
 if(typeof module!=="undefined"&&module.exports)module.exports=KhataCore;
 /* ===== App state ===== */
 var KEY="khata_v2";
@@ -411,7 +536,7 @@ function defaultState(){return{version:2,txns:[],
    color:CATEGORY_COLORS[c[0]]||COLOR_ROTATION[i%COLOR_ROTATION.length]}}),
  goals:[{id:"g1",name:"Mecca pilgrimage",target:0,saved:0,date:""},
         {id:"g2",name:"Next trip",target:0,saved:0,date:""}],
- settings:{salaryDay:25,trackingStart:TRACKING_START,excludeIDR:true,monthlyIncome:0,startDec25Choice:""},
+ settings:{salaryDay:25,trackingStart:TRACKING_START,excludeIDR:true,monthlyIncome:0,startDec25Choice:"",theme:""},
  cards:{"HDFC Card":{dueAmount:0,dueDate:""},"Scapia Card":{dueAmount:0,dueDate:""}},
  sip:{monthly:10000,pct:12,years:10,bonus:0}}}
 var loadWarning="";
@@ -467,6 +592,26 @@ window.addEventListener("error",function(e){
  try{reportError("Khata hit a hiccup but kept running. Export a backup to be safe.")}catch(_){}});
 window.addEventListener("unhandledrejection",function(e){
  try{reportError("Khata hit a hiccup but kept running. Export a backup to be safe.")}catch(_){}});
+/* ===== Theme (light/dark, Muse palette) ===== */
+function currentTheme(){
+ var t=(state.settings&&state.settings.theme)||"";
+ if(t!=="light"&&t!=="dark"){
+  try{t=localStorage.getItem("khata_theme")||""}catch(e){}}
+ if(t!=="light"&&t!=="dark"){
+  t=(window.matchMedia&&matchMedia("(prefers-color-scheme: light)").matches)
+   ?"light":"dark"}
+ return t}
+function applyTheme(t){
+ document.documentElement.setAttribute("data-theme",t);
+ var meta=document.querySelector("meta[name=theme-color]");
+ if(meta)meta.setAttribute("content",t==="light"?"#f7f3ea":"#0b1712");
+ var btn=$("theme-toggle");
+ if(btn)btn.textContent=t==="light"?"🌙 Dark":"☀️ Light";
+ var sel=$("set-theme");if(sel)sel.value=t}
+function setTheme(t){
+ state.settings.theme=t;
+ try{localStorage.setItem("khata_theme",t)}catch(e){}
+ save();applyTheme(t)}
 function openModal(html){$("modal").innerHTML=html;$("modalwrap").classList.add("open")}
 function closeModal(){$("modalwrap").classList.remove("open");$("modal").innerHTML=""}
 $("modalwrap").addEventListener("click",function(e){if(e.target===this)closeModal()});
@@ -501,7 +646,8 @@ function txnRow(t){
 function renderHome(){
  var c=viewCycle,today=iso(new Date());
  var tot=totals(state.txns,c);
- var income=tot.income>0?tot.income:(state.settings.monthlyIncome||0);
+ var inc=incomeBreakdown(state.txns,c,state.settings.monthlyIncome||0);
+ var income=inc.total;
  var safe=income-tot.spent;
  var daysLeft=today<c.start?daysBetween(c.start,c.end)+1:
   today>c.end?0:daysBetween(today,c.end)+1;
@@ -519,15 +665,22 @@ function renderHome(){
    "<span class='"+(over?"neg":"")+"'><b>"+fmt(spent)+"</b> <span class='muted'>/ "+fmt(cat.budget)+"</span></span></div>"+
    "<div class='bar'><div style='width:"+pct+"%;background:"+(over?"#c2504a":cat.color)+"'></div></div></div>"}).join("");
  var cardsHtml=Object.keys(CARD_DAYS).map(function(name){
-  var cc=cycleFor(today,CARD_DAYS[name]);var spend=0;
-  state.txns.forEach(function(t){if(t.excluded||t.account!==name||t.type!=="expense")return;
-   if(t.date>=cc.start&&t.date<=cc.end)spend+=safeNum(t.amount)});
-  var due=state.cards[name]||{};
+  var st=cardStatus(state.txns,name,CARD_DAYS[name],today,state.cards[name]);
+  var chip=st.status==="paid"?"<span class='statuschip paid'>Paid ✓</span>":
+   st.status==="partial"?"<span class='statuschip partial'>Partially paid</span>":
+   st.status==="unpaid"?"<span class='statuschip'>Unpaid</span>":"";
   return "<div class='catline'><div class='row spread'><b>"+name+"</b>"+
-   "<span><b>"+fmt(spend)+"</b> <span class='muted'>this cycle</span></span></div>"+
-   "<div class='muted'>Cycle "+cycleLabel(cc)+" (from "+CARD_DAYS[name]+"th)"+
-   (due.dueAmount?" · <span class='gold'>"+fmt(due.dueAmount)+" due"+(due.dueDate?" by "+due.dueDate:"")+"</span>":"")+
-   "</div></div>"}).join("");
+   "<span><b>"+fmt(st.spend)+"</b> <span class='muted'>this cycle</span></span></div>"+
+   "<div class='muted'>Cycle "+cycleLabel(st.cycle)+" (from "+CARD_DAYS[name]+"th)"+
+   (st.dueAmount?" · <span class='gold'>"+fmt(st.dueAmount)+" due"+
+     (st.dueDate?" by "+fmtDate(st.dueDate):"")+"</span>":"")+
+   (st.paid?" · paid "+fmt(st.paid):"")+
+   (st.base?" · outstanding <b>"+fmt(st.outstanding)+"</b>":"")+
+   " "+chip+"</div>"+
+   "<div class='row' style='margin-top:8px'><button class='small' data-pay='"+name+"'>Pay bill</button></div>"+
+   "</div>"}).join("");
+ var pieData=categorySpend(state.txns,c);
+ var pieHtml=pieChartHtml(pieData);
  var recent=state.txns.slice().sort(function(a,b){return b.date<a.date?-1:1}).slice(0,8);
  $("page-home").innerHTML=
  "<div class='card'><div class='row spread'>"+
@@ -536,20 +689,80 @@ function renderHome(){
  "<button class='secondary small' id='cyc-next'>Next ›</button></div>"+
  "<div class='grid' style='margin-top:14px'>"+
  "<div class='stat'><div class='label'>Income</div><div class='value pos'>"+fmt(income)+"</div>"+
- (tot.income===0&&income>0?"<div class='muted'>expected</div>":"")+"</div>"+
+ "<div class='muted'>Salary "+fmt(inc.salary+inc.expectedSalary)+
+ (inc.expectedSalary?" (expected)":"")+
+ (inc.bonus?" · Bonus "+fmt(inc.bonus):"")+
+ (inc.other?" · Other "+fmt(inc.other):"")+"</div></div>"+
  "<div class='stat'><div class='label'>Spent</div><div class='value'>"+fmt(tot.spent)+"</div></div>"+
  "<div class='stat'><div class='label'>Safe to spend</div><div class='value "+(safe<0?"neg":"pos")+"'>"+fmt(safe)+"</div>"+
  "<div class='muted'>"+fmt(perDay)+"/day</div></div>"+
  "<div class='stat'><div class='label'>Days left</div><div class='value gold'>"+daysLeft+"</div></div>"+
  "</div></div>"+
  "<div class='card'><h2>Cards</h2>"+cardsHtml+"</div>"+
+ "<div class='card'><h2>Spending by category</h2>"+pieHtml+"</div>"+
  "<div class='card'><h2>Budgets this cycle</h2>"+(budgetHtml||"<div class='empty'>No budgets set</div>")+"</div>"+
  "<div class='card'><h2>Recent</h2>"+
  (recent.length?recent.map(txnRow).join(""):"<div class='empty'>No transactions yet.<br>Tap ＋ Add or Import a statement.</div>")+
  "</div>";
+ document.querySelectorAll("[data-pay]").forEach(function(b){
+  b.onclick=function(){openPayBill(b.getAttribute("data-pay"))}});
  $("cyc-prev").onclick=function(){viewCycle=shiftCycle(viewCycle,state.settings.salaryDay,-1);renderHome()};
  $("cyc-next").onclick=function(){viewCycle=shiftCycle(viewCycle,state.settings.salaryDay,1);renderHome()};
  bindTxnRows($("page-home"))}
+function pieChartHtml(data){
+ if(!data||!data.length||data.every(function(d){return d.amount<=0}))
+  return "<div class='empty'>No spending in this cycle yet — the pie appears once you add expenses.</div>";
+ var slices=pieSlices(data),cx=90,cy=90,r=78,inner=44;
+ function pt(angle,rad){var a=angle*Math.PI/180;
+  return (cx+rad*Math.cos(a)).toFixed(2)+","+(cy+rad*Math.sin(a)).toFixed(2)}
+ var paths=slices.map(function(sl){
+  var color=catColor(sl.name);
+  if(sl.pct>=99.99)
+   return "<circle cx='"+cx+"' cy='"+cy+"' r='"+((r+inner)/2)+
+    "' fill='none' stroke='"+color+"' stroke-width='"+(r-inner)+"'><title>"+
+    esc(sl.name)+" "+fmt(sl.amount)+"</title></circle>";
+  var large=(sl.end-sl.start)>180?1:0;
+  return "<path d='M"+pt(sl.start,r)+" A"+r+","+r+" 0 "+large+" 1 "+pt(sl.end,r)+
+   " L"+pt(sl.end,inner)+" A"+inner+","+inner+" 0 "+large+" 0 "+pt(sl.start,inner)+
+   " Z' fill='"+color+"'><title>"+esc(sl.name)+" "+fmt(sl.amount)+
+   " ("+sl.pct.toFixed(1)+"%)</title></path>"}).join("");
+ var legend=slices.map(function(sl){
+  return "<div class='catline'><div class='row spread'>"+
+   "<span><span class='dot' style='background:"+catColor(sl.name)+"'></span> "+
+   esc(sl.name)+"</span><span><b>"+fmt(sl.amount)+"</b> "+
+   "<span class='muted'>"+sl.pct.toFixed(1)+"%</span></span></div></div>"}).join("");
+ return "<div class='piewrap'><svg viewBox='0 0 180 180' width='180' height='180' "+
+  "role='img' aria-label='Category spending pie chart'>"+paths+"</svg>"+
+  "<div class='pielegend'>"+legend+"</div></div>"}
+function openPayBill(name){
+ var today=iso(new Date());
+ var st=cardStatus(state.txns,name,CARD_DAYS[name],today,state.cards[name]);
+ var prefill=st.outstanding>0?Math.round(st.outstanding*100)/100:"";
+ openModal("<h2>Pay "+esc(name)+" bill</h2>"+
+ "<p class='muted'>Billing cycle "+cycleLabel(st.cycle)+
+ (st.dueAmount?" · statement due "+fmt(st.dueAmount)+
+  (st.dueDate?" by "+fmtDate(st.dueDate):""):" · cycle spend "+fmt(st.spend))+
+ (st.paid?" · already paid "+fmt(st.paid):"")+
+ " · outstanding <b>"+fmt(st.outstanding)+"</b>. "+
+ "Recorded as a Card Payment transfer from Savings — it settles spending "+
+ "already counted, so it is not counted as new spending.</p>"+
+ "<label>Amount ₹</label><div class='row'>"+
+ "<input id='pay-amt' class='field' type='number' inputmode='decimal' min='0' step='any' value='"+prefill+"'>"+
+ "<button class='secondary' id='pay-calc' type='button'>🧮</button></div>"+
+ "<label>Date</label><input id='pay-date' type='date' value='"+today+"'>"+
+ "<label>From</label><select id='pay-from'><option>Savings</option></select>"+
+ "<div class='row' style='margin-top:14px'><button class='secondary' id='pay-cancel'>Cancel</button>"+
+ "<button id='pay-save' style='flex:1'>Record payment</button></div>");
+ $("pay-cancel").onclick=closeModal;
+ $("pay-calc").onclick=function(){openCalc("pay-amt")};
+ $("pay-save").onclick=function(){
+  var amount=parseFloat($("pay-amt").value);
+  if(!(amount>0)||!$("pay-date").value){toast("Enter amount and date");return}
+  state.txns.push({id:uid(),date:$("pay-date").value,
+   desc:name+" bill payment",amount:amount,category:"Card Payment",
+   type:"transfer",account:"Savings",card:name,excluded:false});
+  save();closeModal();renderAll();
+  toast(name+" payment recorded ✓")}}
 function bindTxnRows(root){
  root.querySelectorAll("[data-edit]").forEach(function(el){
   el.onclick=function(){openTxnForm(el.getAttribute("data-edit"))}})}
@@ -599,12 +812,18 @@ function openTxnForm(id,prefill){
   "<p class='muted' id='t-voice-note'></p>")+
  "<label>Date</label><input id='t-date' type='date' value='"+v.date+"'>"+
  "<label>Description</label><input id='t-desc' value='"+esc(v.desc)+"' placeholder='What was it?'>"+
- "<div class='row'><div class='field'><label>Amount ₹</label>"+
- "<input id='t-amt' type='number' inputmode='decimal' min='0' step='any' value='"+v.amount+"'></div>"+
+ "<div class='row'><div class='field'><label>Amount ₹</label><div class='row'>"+
+ "<input id='t-amt' class='field' type='number' inputmode='decimal' min='0' step='any' value='"+v.amount+"'>"+
+ "<button class='secondary' id='t-calc' type='button' aria-label='Open calculator'>🧮</button></div></div>"+
  "<div class='field'><label>Account</label><select id='t-acc'>"+
  ACCOUNTS.map(function(a){return "<option"+(a===v.account?" selected":"")+">"+a+"</option>"}).join("")+
  "</select></div></div>"+
  "<label>Category</label><select id='t-cat'>"+catOptions(v.category)+"</select>"+
+ "<label>Card (for Card Payment)</label><select id='t-card'>"+
+ "<option value=''>—</option>"+
+ Object.keys(CARD_DAYS).map(function(n){
+  return "<option"+(v.card===n?" selected":"")+">"+n+"</option>"}).join("")+
+ "</select>"+
  "<div class='checkrow'><input type='checkbox' id='t-excl'"+(v.excluded?" checked":"")+">"+
  "<span>Excluded from totals (e.g. brother's IDR spending)</span></div>"+
  "<div class='row' style='margin-top:14px'>"+
@@ -618,6 +837,8 @@ function openTxnForm(id,prefill){
    save();renderAll();toast("Deleted")})};
  var quick=$("t-quick");
  if(quick)quick.onchange=function(){applyQuick(this.value)};
+ var calcBtn=$("t-calc");
+ if(calcBtn)calcBtn.onclick=function(){openCalc("t-amt")};
  var voiceBtn=$("t-voice");
  if(voiceBtn)voiceBtn.onclick=startVoice;
  $("t-save").onclick=function(){
@@ -627,6 +848,7 @@ function openTxnForm(id,prefill){
   var cat=$("t-cat").value;
   var rec={id:t?t.id:uid(),date:$("t-date").value,desc:desc,amount:amount,
    category:cat,type:typeForCategory(cat),account:$("t-acc").value,
+   card:$("t-card")?$("t-card").value:"",
    excluded:$("t-excl").checked};
   if(t){var i=state.txns.findIndex(function(x){return x.id===id});state.txns[i]=rec}
   else state.txns.push(rec);
@@ -870,10 +1092,13 @@ function renderMore(){
  "<div class='card'><h2>Settings</h2><div class='row'>"+
  "<div class='field'><label>Salary day of month</label>"+
  "<input id='set-salaryday' type='number' min='1' max='28' value='"+state.settings.salaryDay+"'></div>"+
- "<div class='field'><label>Expected monthly income ₹</label>"+
+ "<div class='field'><label>Expected salary ₹ (until salary credit is recorded)</label>"+
  "<input id='set-income' type='number' value='"+(state.settings.monthlyIncome||"")+"'></div>"+
  "<div class='field'><label>Tracking start</label>"+
  "<input id='set-start' type='date' value='"+state.settings.trackingStart+"'></div></div>"+
+ "<label>Colour scheme</label><select id='set-theme'>"+
+ "<option value='dark'"+(currentTheme()==="dark"?" selected":"")+">Dark (green-black)</option>"+
+ "<option value='light'"+(currentTheme()==="light"?" selected":"")+">Light (warm off-white)</option></select>"+
  "<button id='set-save' style='margin-top:12px'>Save settings</button></div>"+
 
  "<div class='card'><h2>Backup</h2>"+
@@ -943,6 +1168,8 @@ function renderMore(){
   state.settings.trackingStart=TRACKING_START;
   viewCycle=defaultCycle();
   save();renderAll();toast("Settings saved ✓")};
+ var themeSel=$("set-theme");
+ if(themeSel)themeSel.onchange=function(){setTheme(this.value);renderAll()};
  $("bk-json").onclick=function(){download("khata-backup.json",
   JSON.stringify(state,null,2),"application/json")};
  $("bk-csv").onclick=function(){
@@ -1004,6 +1231,60 @@ function download(name,content,type){
  a.download=name;document.body.appendChild(a);a.click();
  setTimeout(function(){URL.revokeObjectURL(a.href);a.remove()},500)}
  catch(e){toast("Download blocked by the browser — try again in Safari.")}}
+/* ===== Popup calculator ===== */
+var calcExpr="",calcTarget=null;
+function calcRender(){
+ var d=$("calc-display"),r=$("calc-result");
+ if(d)d.textContent=calcExpr||"0";
+ var v=calcExpr?calcEval(calcExpr):null;
+ if(r)r.textContent=(v!=null&&/[+\-×÷%]/.test(calcExpr))?"= "+fmt(v):""}
+function openCalc(targetId){
+ calcTarget=targetId||null;
+ var target=calcTarget?$(calcTarget):null;
+ calcExpr=target&&target.value?String(target.value):"";
+ $("calcwrap").classList.add("open");calcRender()}
+function closeCalc(){$("calcwrap").classList.remove("open");calcTarget=null}
+function calcPress(k){
+ if(k==="C")calcExpr="";
+ else if(k==="⌫")calcExpr=calcExpr.slice(0,-1);
+ else if(k==="="){var v=calcEval(calcExpr);
+  if(v!=null)calcExpr=String(v)}
+ else calcExpr+=k;
+ calcRender()}
+(function initCalc(){
+ var keys=["C","⌫","%","÷","7","8","9","×","4","5","6","−",
+           "1","2","3","+","0",".","="];
+ var grid=$("calc-grid");
+ if(grid)grid.innerHTML=keys.map(function(k){
+  var cls=k==="="?"eq":(/[÷×−+%]/.test(k)?"op":"");
+  var span=k==="="? " style='grid-column:span 2'":"";
+  return "<button type='button' class='"+cls+"' data-calc='"+k+"'"+span+">"+k+"</button>"}).join("");
+ if(grid)grid.querySelectorAll("[data-calc]").forEach(function(b){
+  b.onclick=function(){calcPress(b.getAttribute("data-calc"))}});
+ var fab=$("calc-fab");if(fab)fab.onclick=function(){openCalc(null)};
+ var close=$("calc-close");if(close)close.onclick=closeCalc;
+ var wrap=$("calcwrap");
+ if(wrap)wrap.addEventListener("click",function(e){if(e.target===this)closeCalc()});
+ var use=$("calc-use");
+ if(use)use.onclick=function(){
+  var v=calcEval(calcExpr);
+  if(v==null){toast("Enter a valid calculation first");return}
+  var target=calcTarget?$(calcTarget):null;
+  closeCalc();
+  if(target){target.value=v;target.dispatchEvent(new Event("change"))}
+  else openTxnForm(null,{amount:v})};
+ document.addEventListener("keydown",function(e){
+  if(!$("calcwrap").classList.contains("open"))return;
+  if(/^[0-9.+\-*/()%]$/.test(e.key)){
+   calcPress(e.key==="*"?"×":e.key==="/"?"÷":e.key==="-"?"−":e.key);
+   e.preventDefault()}
+  else if(e.key==="Enter"||e.key==="="){calcPress("=");e.preventDefault()}
+  else if(e.key==="Backspace"){calcPress("⌫");e.preventDefault()}
+  else if(e.key==="Escape")closeCalc()});
+ var toggle=$("theme-toggle");
+ if(toggle)toggle.onclick=function(){
+  setTheme(currentTheme()==="light"?"dark":"light");renderAll()};
+ applyTheme(currentTheme())})();
 /* ===== Navigation / init ===== */
 function switchTab(tab){
  document.querySelectorAll("nav#tabs button").forEach(function(b){
