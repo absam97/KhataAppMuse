@@ -126,7 +126,7 @@ header .headrow{display:flex;justify-content:space-between;align-items:flex-star
 var CATEGORY_COLORS={"Groceries":"#5b8c5a","Eating Out":"#d97b29","Transport/Fuel":"#1d5fa8","Shopping":"#b0527a","Bills & Utilities":"#e0a32e","Rent/Home":"#4a6fa5","Health":"#c2504a","Travel":"#2a9d8f","Entertainment":"#7a5fb0","Subscriptions":"#3a8ea5","Family/People":"#8a7a3a","Investments":"#0d6e4f","Other":"#708090","Salary":"#3ecf92","Bonus":"#e8b34b","Other Income":"#2a9d8f","Card Payment":"#4a6fa5","People Transfer":"#946b9e"};
 var COLOR_ROTATION=["#0d6e4f","#e0a32e","#1d5fa8","#c2504a","#7a5fb0","#2a9d8f","#d97b29","#5b8c5a","#b0527a","#4a6fa5","#8a7a3a","#3a8ea5"];
 var TRACKING_START="2026-12-25";
-var APP_VERSION="2.2";
+var APP_VERSION="2.3";
 function safeNum(n){n=Number(n);return isFinite(n)?n:0}
 function isValidISODate(s){if(!/^\d{4}-\d{2}-\d{2}$/.test(String(s||"")))return false;
  var p=String(s).split("-"),y=+p[0],m=+p[1],d=+p[2];
@@ -509,6 +509,188 @@ async function loadPdfDocument(getDoc,bytes,askPw){
    pw=await askPw(attempts>0||e.code===2);
    if(pw==null)throw new Error("password entry cancelled");
    attempts++}}}
+/* ===== GitHub private-repo sync (pure core, fetch injected for tests) =====
+   Data file khata-data.json via Contents API. Token is supplied by the
+   caller from device-only storage; it is never put in the payload. */
+function ghStripSecrets(v){
+ if(Array.isArray(v))return v.map(ghStripSecrets);
+ if(v&&typeof v==="object"){var out={};
+  Object.keys(v).forEach(function(k){
+   if(k==="token"||k==="ghToken"||k==="githubToken"||k==="khata_gh_token")return;
+   out[k]=ghStripSecrets(v[k])});
+  return out}
+ return v}
+function ghPayload(state,meta){
+ var clean=ghStripSecrets(JSON.parse(JSON.stringify(state||{})));
+ delete clean.meta;
+ clean.meta={updatedAt:(meta&&meta.updatedAt)||new Date().toISOString(),
+  deviceId:(meta&&meta.deviceId)||"",appVersion:APP_VERSION};
+ return clean}
+function ghParsePayload(obj){
+ if(!obj||typeof obj!=="object")return null;
+ var meta=obj.meta||{};
+ var st=obj.data&&typeof obj.data==="object"?obj.data:obj;
+ if(!Array.isArray(st.txns)||!Array.isArray(st.categories))return null;
+ var copy=JSON.parse(JSON.stringify(st));delete copy.meta;
+ return{state:ghStripSecrets(copy),
+  meta:{updatedAt:meta.updatedAt||"",deviceId:meta.deviceId||"",
+        appVersion:meta.appVersion||""}}}
+function ghB64Encode(str){
+ var bytes=new TextEncoder().encode(str),bin="";
+ bytes.forEach(function(b){bin+=String.fromCharCode(b)});
+ return btoa(bin)}
+function ghB64Decode(b64){
+ var bin=atob(String(b64||"").replace(/\s/g,""));
+ var bytes=new Uint8Array(bin.length);
+ for(var i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
+ return new TextDecoder().decode(bytes)}
+function ghHasData(state){
+ return !!(state&&Array.isArray(state.txns)&&state.txns.length)}
+/* Merge: transactions union by id (local wins same id), categories union
+   by name (local wins), goals union by id then name. Settings/cards/SIP
+   come from local (this device) so a merge never loses local setup. */
+function ghMergeStates(local,remote){
+ var merged=JSON.parse(JSON.stringify(local||{}));
+ var seen={};
+ (merged.txns||[]).forEach(function(t){if(t&&t.id)seen[t.id]=true});
+ (remote&&remote.txns||[]).forEach(function(t){
+  if(t&&(!t.id||!seen[t.id])){merged.txns.push(JSON.parse(JSON.stringify(t)));
+   if(t.id)seen[t.id]=true}});
+ merged.txns=sanitizeTxns(merged.txns);
+ var catNames={};
+ (merged.categories||[]).forEach(function(c){catNames[c.name]=true});
+ (remote&&remote.categories||[]).forEach(function(c){
+  if(c&&c.name&&!catNames[c.name]){
+   merged.categories.push(JSON.parse(JSON.stringify(c)));catNames[c.name]=true}});
+ if(!Array.isArray(merged.goals))merged.goals=[];
+ var goalKeys={};
+ merged.goals.forEach(function(g){goalKeys[g.id||g.name]=true});
+ (remote&&remote.goals||[]).forEach(function(g){
+  var k=g&&(g.id||g.name);
+  if(g&&k&&!goalKeys[k]){merged.goals.push(JSON.parse(JSON.stringify(g)));
+   goalKeys[k]=true}});
+ return merged}
+function createGhSync(opts){
+ var fetchFn=opts.fetchFn;
+ var timer=null,inFlight=false,queued=false;
+ var setT=opts.setTimeoutFn||setTimeout,clearT=opts.clearTimeoutFn||clearTimeout;
+ function cfg(){return opts.getConfig()||{}}
+ function connected(){var c=cfg();return !!(c.user&&c.repo&&c.token)}
+ function status(s,msg){try{opts.onStatus(s,msg||"")}catch(e){}}
+ function meta(){return opts.getMeta()||{}}
+ function setMeta(patch){var m=Object.assign({},meta(),patch);opts.setMeta(m);return m}
+ function headers(c){return{"Authorization":"Bearer "+c.token,
+  "Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"}}
+ function apiUrl(c){return "https://api.github.com/repos/"+
+  encodeURIComponent(c.user)+"/"+encodeURIComponent(c.repo)+"/contents/khata-data.json"}
+ function markDirty(){
+  setMeta({dirty:true,localUpdatedAt:new Date().toISOString()});
+  schedule()}
+ function schedule(){
+  var c=cfg();
+  if(!connected()||c.auto===false)return;
+  if(timer)clearT(timer);
+  timer=setT(function(){timer=null;syncNow("auto")},2000)}
+ async function push(c,sha){
+  var m=meta();
+  var updatedAt=new Date().toISOString();
+  var payload=ghPayload(opts.getState(),
+   {updatedAt:updatedAt,deviceId:m.deviceId||""});
+  var body={message:"Khata sync "+updatedAt,branch:c.branch||"main",
+   content:ghB64Encode(JSON.stringify(payload,null,2))};
+  if(sha)body.sha=sha;
+  var res=await fetchFn(apiUrl(c),{method:"PUT",headers:headers(c),
+   body:JSON.stringify(body)});
+  if(res.status===401||res.status===403)
+   throw{gh:"auth",msg:"GitHub token invalid/expired or repo not accessible. Check the token and repo name."};
+  if(res.status===409||res.status===422)throw{gh:"conflict"};
+  if(!res.ok)throw{gh:"http",msg:"GitHub sync failed (HTTP "+res.status+"). Your data is safe on this device."};
+  var json=await res.json().catch(function(){return{}});
+  var newSha=json&&json.content&&json.content.sha;
+  setMeta({lastSha:newSha||sha||null,lastSyncedAt:new Date().toISOString(),
+   localUpdatedAt:updatedAt,dirty:false});
+  status("synced","Synced ✓");
+  return{action:"pushed",sha:newSha||sha}}
+ async function applyRemote(remote,sha){
+  opts.applyState(remote.state,remote.meta);
+  setMeta({lastSha:sha,lastSyncedAt:new Date().toISOString(),
+   localUpdatedAt:remote.meta.updatedAt||new Date().toISOString(),dirty:false});
+  status("synced","Synced ✓ (pulled latest from GitHub)")}
+ async function syncNow(reason,depth){
+  depth=depth||0;
+  var c=cfg();
+  if(!connected()){status("error","Not connected — add username, repo and token.");return{action:"not-connected"}}
+  if(inFlight){queued=true;return{action:"queued"}}
+  if(opts.isOnline&&!opts.isOnline()){
+   status("offline","Offline — changes will sync when you're back online.");
+   return{action:"offline"}}
+  inFlight=true;status("syncing","Syncing…");
+  try{
+   var res=await fetchFn(apiUrl(c)+"?ref="+encodeURIComponent(c.branch||"main"),
+    {method:"GET",headers:headers(c)});
+   if(res.status===401||res.status===403){
+    status("error","GitHub token invalid/expired or repo not accessible. Check the token and repo name.");
+    return{action:"auth-error"}}
+   if(res.status===404){
+    /* File missing, or repo missing? Check the repo itself. */
+    var repoRes=await fetchFn("https://api.github.com/repos/"+
+     encodeURIComponent(c.user)+"/"+encodeURIComponent(c.repo),
+     {method:"GET",headers:headers(c)});
+    if(repoRes.status===404){
+     status("error","Repo not found. Create a private repo named “"+c.repo+
+      "” on GitHub first, then connect again.");
+     return{action:"repo-missing"}}
+    if(repoRes.status===401||repoRes.status===403){
+     status("error","GitHub token invalid/expired or repo not accessible. Check the token and repo name.");
+     return{action:"auth-error"}}
+    var created=await push(c,null);
+    return{action:"created",sha:created.sha}}
+   if(!res.ok){
+    status("error","GitHub sync failed (HTTP "+res.status+"). Your data is safe on this device.");
+    return{action:"http-error"}}
+   var json=await res.json();
+   var remote=null;
+   try{remote=ghParsePayload(JSON.parse(ghB64Decode(json.content)))}
+   catch(e){remote=null}
+   if(!remote){
+    status("error","khata-data.json on GitHub isn't readable Khata data — nothing was overwritten.");
+    return{action:"bad-remote"}}
+   var m=meta(),local=opts.getState();
+   var remoteChanged=!m.lastSha||m.lastSha!==json.sha;
+   if(!remoteChanged){
+    if(m.dirty)return await push(c,json.sha);
+    status("synced","Synced ✓");return{action:"none"}}
+   if(!ghHasData(local)){await applyRemote(remote,json.sha);return{action:"pulled"}}
+   if(m.lastSha&&!m.dirty){await applyRemote(remote,json.sha);return{action:"pulled"}}
+   /* Both sides have data and local has unsynced changes (or first
+      connect): never silently lose either side. */
+   status("conflict","Both this device and GitHub have changes — choose how to resolve.");
+   var choice=await opts.onConflict({local:local,remote:remote.state,
+    remoteMeta:remote.meta,remoteSha:json.sha});
+   if(choice==="theirs"){await applyRemote(remote,json.sha);return{action:"pulled-conflict"}}
+   if(choice==="merge"){
+    var merged=ghMergeStates(local,remote.state);
+    opts.applyState(merged,remote.meta);
+    setMeta({dirty:true});
+    var mp=await push(c,json.sha);
+    return{action:"merged",sha:mp.sha}}
+   if(choice==="mine"){var kp=await push(c,json.sha);return{action:"pushed-conflict",sha:kp.sha}}
+   status("conflict","Sync paused — resolve the conflict to continue syncing.");
+   return{action:"conflict-unresolved"}}
+  catch(e){
+   if(e&&e.gh==="conflict"&&depth<2){
+    inFlight=false;
+    return syncNow(reason,depth+1)}
+   if(e&&e.gh==="auth"){status("error",e.msg);return{action:"auth-error"}}
+   if(e&&e.gh==="http"){status("error",e.msg);return{action:"http-error"}}
+   status("offline","Couldn't reach GitHub — changes are saved on this device and will sync later.");
+   return{action:"offline"}}
+  finally{
+   inFlight=false;
+   if(queued){queued=false;schedule()}}}
+ return{syncNow:syncNow,schedule:schedule,markDirty:markDirty,
+  connected:connected,
+  cancelScheduled:function(){if(timer){clearT(timer);timer=null}}}}
 var KhataCore={cycleFor:cycleFor,shiftCycle:shiftCycle,daysBetween:daysBetween,parseDate:parseDate,
  parseAmount:parseAmount,categorise:categorise,isIDR:isIDR,
  splitDelimited:splitDelimited,rowsToTxns:rowsToTxns,dedupeKey:dedupeKey,
@@ -519,7 +701,10 @@ var KhataCore={cycleFor:cycleFor,shiftCycle:shiftCycle,daysBetween:daysBetween,p
  filterFromStart:filterFromStart,needsStartPrompt:needsStartPrompt,
  sanitizeTxns:sanitizeTxns,recoverState:recoverState,
  incomeBreakdown:incomeBreakdown,categorySpend:categorySpend,
- pieSlices:pieSlices,cardStatus:cardStatus,calcEval:calcEval};
+ pieSlices:pieSlices,cardStatus:cardStatus,calcEval:calcEval,
+ ghPayload:ghPayload,ghParsePayload:ghParsePayload,ghMergeStates:ghMergeStates,
+ ghB64Encode:ghB64Encode,ghB64Decode:ghB64Decode,ghHasData:ghHasData,
+ ghStripSecrets:ghStripSecrets,createGhSync:createGhSync};
 if(typeof module!=="undefined"&&module.exports)module.exports=KhataCore;
 /* ===== App state ===== */
 var KEY="khata_v2";
@@ -560,7 +745,9 @@ function load(){storageOK=probeStorage();
  s.settings.trackingStart=TRACKING_START;
  return s}
 function save(){if(!storageOK)return false;
- try{localStorage.setItem(KEY,JSON.stringify(state));return true}
+ try{localStorage.setItem(KEY,JSON.stringify(state));
+  if(typeof ghOnLocalSave==="function")ghOnLocalSave();
+  return true}
  catch(e){storageOK=probeStorage();
   toast(storageOK?"Storage full — export a backup from More → Backup now."
    :"Storage is blocked (private browsing?) — export a backup before closing.");
@@ -587,7 +774,7 @@ function reportError(msg){var now=Date.now();
  if(now-lastErrorToast<4000)return;lastErrorToast=now;
  toastAction(msg||"Something went wrong — your data is still here.",
   "Export backup",function(){download("khata-backup.json",
-   JSON.stringify(state,null,2),"application/json")})}
+   JSON.stringify(ghStripSecrets(state),null,2),"application/json")})}
 window.addEventListener("error",function(e){
  try{reportError("Khata hit a hiccup but kept running. Export a backup to be safe.")}catch(_){}});
 window.addEventListener("unhandledrejection",function(e){
@@ -630,6 +817,77 @@ function fmtDate(s){if(!isValidISODate(s))return String(s||"");
 var viewCycle=defaultCycle();
 var filters={q:"",account:"All",category:"All",cycle:"current"};
 var preview=[];
+/* ===== GitHub sync (app layer) =====
+   Token lives ONLY in localStorage "khata_gh_token" on this device.
+   It is never in state, backups, the sync payload, or logs. */
+var ghStatus={state:"idle",msg:""};
+var ghSuppress=false;
+function ghConfig(){
+ var c={user:"absam97",repo:"khata-data",branch:"main",auto:true};
+ try{var raw=localStorage.getItem("khata_gh_config");
+  if(raw)c=Object.assign(c,JSON.parse(raw))}catch(e){}
+ try{c.token=localStorage.getItem("khata_gh_token")||""}catch(e){c.token=""}
+ return c}
+function ghSaveConfig(c,token){
+ try{localStorage.setItem("khata_gh_config",JSON.stringify(
+  {user:c.user,repo:c.repo,branch:c.branch||"main",auto:c.auto!==false}))}catch(e){}
+ if(token!=null){try{
+  if(token)localStorage.setItem("khata_gh_token",token);
+  else localStorage.removeItem("khata_gh_token")}catch(e){}}}
+function ghMeta(){
+ var m={};
+ try{var raw=localStorage.getItem("khata_sync_meta");
+  if(raw)m=JSON.parse(raw)||{}}catch(e){m={}}
+ if(!m.deviceId){m.deviceId=uid();
+  try{localStorage.setItem("khata_sync_meta",JSON.stringify(m))}catch(e){}}
+ return m}
+function ghSetMeta(m){
+ try{localStorage.setItem("khata_sync_meta",JSON.stringify(m))}catch(e){}}
+function ghStatusText(){
+ var m=ghMeta();
+ var when=m.lastSyncedAt?(" · last synced "+
+  new Date(m.lastSyncedAt).toLocaleString("en-IN")):"";
+ if(ghStatus.msg)return ghStatus.msg+when;
+ if(!ghEngine.connected())return "Not connected — data stays on this device only.";
+ return (m.dirty?"Changes waiting to sync":"Synced ✓")+when}
+function ghConflictModal(info){
+ return new Promise(function(resolve){
+  var localCount=(info.local.txns||[]).length;
+  var remoteCount=(info.remote.txns||[]).length;
+  openModal("<h2>Sync conflict</h2>"+
+   "<p class='muted'>This device has "+localCount+" transaction(s) and GitHub has "+
+   remoteCount+". Neither will be deleted until you choose.</p>"+
+   "<div class='row' style='margin-top:16px;flex-direction:column;align-items:stretch'>"+
+   "<button id='gh-merge'>Merge both (recommended)</button>"+
+   "<button class='secondary' id='gh-mine'>Keep mine (overwrite GitHub)</button>"+
+   "<button class='secondary' id='gh-theirs'>Use GitHub version (replace this device)</button>"+
+   "<button class='secondary' id='gh-later'>Decide later</button></div>");
+  $("gh-merge").onclick=function(){closeModal();resolve("merge")};
+  $("gh-mine").onclick=function(){closeModal();resolve("mine")};
+  $("gh-theirs").onclick=function(){closeModal();resolve("theirs")};
+  $("gh-later").onclick=function(){closeModal();resolve("later")}}) }
+var ghEngine=createGhSync({
+ fetchFn:function(url,opts){return fetch(url,opts)},
+ getConfig:ghConfig,
+ getState:function(){return state},
+ applyState:function(newState){
+  var rec=recoverState(JSON.stringify(newState),defaultState());
+  ghSuppress=true;
+  state=rec.state;state.version=2;
+  state.settings.trackingStart=TRACKING_START;
+  save();ghSuppress=false;
+  viewCycle=defaultCycle();renderAll()},
+ getMeta:ghMeta,setMeta:ghSetMeta,
+ onStatus:function(s,msg){
+  ghStatus={state:s,msg:msg};
+  var el=$("gh-status");if(el)el.textContent=ghStatusText()},
+ onConflict:ghConflictModal,
+ isOnline:function(){return navigator.onLine!==false}});
+function ghOnLocalSave(){
+ if(ghSuppress)return;
+ if(ghEngine.connected())ghEngine.markDirty()}
+window.addEventListener("online",function(){
+ if(ghEngine.connected())ghEngine.syncNow("online")});
 function cycleLabel(c){var f=function(s){var d=parseISO(s);
  return d.getDate()+" "+["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][d.getMonth()]+" "+d.getFullYear()};
  return f(c.start)+" → "+f(c.end)}
@@ -1101,6 +1359,27 @@ function renderMore(){
  "<option value='light'"+(currentTheme()==="light"?" selected":"")+">Light (warm off-white)</option></select>"+
  "<button id='set-save' style='margin-top:12px'>Save settings</button></div>"+
 
+ "<div class='card'><h2>GitHub sync (private repo)</h2>"+
+ "<p class='muted'>Auto-save Khata to your own <b>private</b> GitHub repo so phone and iPad share the same data. "+
+ "Use a fine-grained token scoped to <b>only</b> that one repo, with <b>Contents: read and write</b>. "+
+ "The token is stored only on this device — never in backups or in the synced file. Disconnect removes it.</p>"+
+ "<p class='muted'>1) Create a private repo (e.g. <b>khata-data</b>) on GitHub. "+
+ "2) Create the token at <a href='https://github.com/settings/personal-access-tokens/new' target='_blank' rel='noopener'>github.com/settings/personal-access-tokens/new</a> "+
+ "— fine-grained, only that repo, Contents read/write. 3) Paste it here and tap Connect.</p>"+
+ "<div class='row'><div class='field'><label>GitHub username</label>"+
+ "<input id='gh-user' value='"+esc(ghConfig().user)+"' autocomplete='off'></div>"+
+ "<div class='field'><label>Private repo name</label>"+
+ "<input id='gh-repo' value='"+esc(ghConfig().repo)+"' autocomplete='off'></div>"+
+ "<div class='field'><label>Branch</label>"+
+ "<input id='gh-branch' value='"+esc(ghConfig().branch||"main")+"' autocomplete='off'></div></div>"+
+ "<label>Fine-grained token"+(ghConfig().token?" (saved on this device — leave blank to keep it)":"")+"</label>"+
+ "<input id='gh-token' type='password' autocomplete='off' placeholder='github_pat_…'>"+
+ "<label class='checkrow'><input type='checkbox' id='gh-auto'"+
+ (ghConfig().auto!==false?" checked":"")+"> Auto-sync after every change</label>"+
+ "<p class='muted' id='gh-status'>"+esc(ghStatusText())+"</p>"+
+ "<div class='row'><button id='gh-connect'>Connect / Test</button>"+
+ "<button class='secondary' id='gh-syncnow'>Sync now</button>"+
+ "<button class='danger' id='gh-disconnect'>Disconnect</button></div></div>"+
  "<div class='card'><h2>Backup</h2>"+
  "<p class='muted'>Stored on this device: "+storageKB()+" KB · "+state.txns.length+" transactions. "+
  "Export regularly — clearing browser data erases Khata.</p>"+
@@ -1115,7 +1394,7 @@ function renderMore(){
  "<button class='danger' id='bk-fresh'>Export & clear everything</button></div>"+
  "<div class='card'><h2>About</h2>"+
  "<p class='muted'>Khata v"+APP_VERSION+" · tracking from "+fmtDate(TRACKING_START)+
- " · salary cycle from the "+state.settings.salaryDay+"th · data stays on this device.</p></div>";
+ " · salary cycle from the "+state.settings.salaryDay+"th · data on this device, optionally synced to your private GitHub repo.</p></div>";
 
  $("due-save").onclick=function(){
   document.querySelectorAll("[data-due-amt]").forEach(function(el){
@@ -1170,8 +1449,37 @@ function renderMore(){
   save();renderAll();toast("Settings saved ✓")};
  var themeSel=$("set-theme");
  if(themeSel)themeSel.onchange=function(){setTheme(this.value);renderAll()};
+ function ghReadForm(){
+  var token=$("gh-token").value.trim();
+  var c={user:$("gh-user").value.trim(),repo:$("gh-repo").value.trim(),
+   branch:$("gh-branch").value.trim()||"main",auto:$("gh-auto").checked};
+  ghSaveConfig(c,token?token:null);
+  return c}
+ $("gh-connect").onclick=function(){
+  var c=ghReadForm();
+  if(!c.user||!c.repo){toast("Add GitHub username and repo name");return}
+  if(!ghConfig().token){toast("Paste your fine-grained token first");return}
+  toast("Connecting to GitHub…");
+  ghEngine.syncNow("connect").then(function(r){
+   if(r&&(r.action==="pushed"||r.action==="created"||r.action==="pulled"||
+     r.action==="merged"||r.action==="none"))toast("GitHub sync connected ✓");
+   renderMore()})};
+ $("gh-syncnow").onclick=function(){
+  ghReadForm();
+  if(!ghEngine.connected()){toast("Connect GitHub sync first");return}
+  ghEngine.syncNow("manual").then(function(){renderMore()})};
+ $("gh-disconnect").onclick=function(){
+  confirmModal("Disconnect GitHub sync?",
+   "The token is removed from this device. Your data stays here and in the private repo.",
+   "Disconnect",function(){
+    ghEngine.cancelScheduled();
+    ghSaveConfig(ghConfig(),"");
+    ghStatus={state:"idle",msg:""};
+    renderMore();toast("GitHub sync disconnected")})};
+ $("gh-auto").onchange=function(){ghReadForm();
+  toast(this.checked?"Auto-sync on ✓":"Auto-sync off — use Sync now")};
  $("bk-json").onclick=function(){download("khata-backup.json",
-  JSON.stringify(state,null,2),"application/json")};
+  JSON.stringify(ghStripSecrets(state),null,2),"application/json")};
  $("bk-csv").onclick=function(){
   var rows=[["Date","Description","Amount","Type","Category","Account","Excluded"]]
    .concat(state.txns.map(function(t){return[t.date,t.desc,t.amount,t.type,
@@ -1199,7 +1507,7 @@ function renderMore(){
  $("bk-fresh").onclick=function(){
   confirmModal("Start fresh?","A JSON backup downloads first, then all Khata data on this device is cleared.",
    "Export & clear",function(){
-    download("khata-backup.json",JSON.stringify(state,null,2),"application/json");
+    download("khata-backup.json",JSON.stringify(ghStripSecrets(state),null,2),"application/json");
     setTimeout(function(){state=defaultState();
      state.settings.startDec25Choice="fresh";
      viewCycle=defaultCycle();
@@ -1305,6 +1613,8 @@ document.querySelectorAll("nav#tabs button").forEach(function(b){
   if(tab==="add"){openTxnForm(null);return}
   switchTab(tab)}});
 renderAll();
+if(ghEngine.connected()&&!needsStartPrompt(state.txns,state.settings.startDec25Choice)){
+ ghEngine.syncNow("load")}
 if(loadWarning)toast(loadWarning);
 if(!storageOK)toast("⚠ Storage blocked (private browsing?) — data won't save. Open in a normal Safari tab.");
 if(needsStartPrompt(state.txns,state.settings.startDec25Choice)){
@@ -1322,7 +1632,7 @@ if(needsStartPrompt(state.txns,state.settings.startDec25Choice)){
   state.settings.startDec25Choice="keep";save();closeModal();
   toast("Keeping your data ✓")};
  $("sd-fresh").onclick=function(){
-  download("khata-backup.json",JSON.stringify(state,null,2),"application/json");
+  download("khata-backup.json",JSON.stringify(ghStripSecrets(state),null,2),"application/json");
   setTimeout(function(){
    state.txns=filterFromStart(state.txns,TRACKING_START);
    state.settings.startDec25Choice="fresh";
