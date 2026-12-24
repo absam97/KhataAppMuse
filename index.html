@@ -93,6 +93,14 @@ header .headrow{display:flex;justify-content:space-between;align-items:flex-star
 .statuschip{display:inline-block;padding:2px 9px;border-radius:20px;font-size:11px;font-weight:800;background:var(--taggrey);color:var(--muted)}
 .statuschip.paid{background:var(--accent);color:var(--btntext)}
 .statuschip.partial{background:var(--tagbg);color:var(--gold)}
+.billrow{display:flex;gap:12px;align-items:center;padding:12px 4px;border-bottom:1px solid var(--linesoft)}
+.billrow:last-child{border-bottom:0}
+.billrow input[type=checkbox]{width:28px;height:28px;flex:0 0 auto;accent-color:var(--accent);cursor:pointer}
+.billrow .bname{font-weight:700}
+.billrow.paid .bname{color:var(--muted)}
+.billrow.overdue{background:rgba(194,80,74,.08);border-radius:10px}
+.billrow .bmeta{font-size:12px;color:var(--muted);margin-top:2px}
+.billrow .bamt{margin-left:auto;text-align:right;font-weight:700;white-space:nowrap}
 </style>
 </head>
 <body>
@@ -126,7 +134,7 @@ header .headrow{display:flex;justify-content:space-between;align-items:flex-star
 var CATEGORY_COLORS={"Groceries":"#5b8c5a","Eating Out":"#d97b29","Transport/Fuel":"#1d5fa8","Shopping":"#b0527a","Bills & Utilities":"#e0a32e","Rent/Home":"#4a6fa5","Health":"#c2504a","Travel":"#2a9d8f","Entertainment":"#7a5fb0","Subscriptions":"#3a8ea5","Family/People":"#8a7a3a","Investments":"#0d6e4f","Other":"#708090","Salary":"#3ecf92","Bonus":"#e8b34b","Other Income":"#2a9d8f","Card Payment":"#4a6fa5","People Transfer":"#946b9e"};
 var COLOR_ROTATION=["#0d6e4f","#e0a32e","#1d5fa8","#c2504a","#7a5fb0","#2a9d8f","#d97b29","#5b8c5a","#b0527a","#4a6fa5","#8a7a3a","#3a8ea5"];
 var TRACKING_START="2026-12-25";
-var APP_VERSION="2.3";
+var APP_VERSION="2.4";
 function safeNum(n){n=Number(n);return isFinite(n)?n:0}
 function isValidISODate(s){if(!/^\d{4}-\d{2}-\d{2}$/.test(String(s||"")))return false;
  var p=String(s).split("-"),y=+p[0],m=+p[1],d=+p[2];
@@ -146,7 +154,194 @@ function sanitizeTxns(txns){if(!Array.isArray(txns))return[];
    category:String(t.category||"Other"),
    type:["income","expense","transfer"].indexOf(t.type)>=0?t.type:"expense",
    account:String(t.account||"Savings"),excluded:!!t.excluded,
-   card:t.card?String(t.card):""}})}
+   card:t.card?String(t.card):"",
+   billRef:t.billRef?String(t.billRef):""}})}
+/* ===== Monthly bills checklist =====
+   Abdul named electricity, water, phone, internet and gas (5 bills).
+   state.bills = {dueDays:{billId:dayOfMonth},
+                  cycles:{cycleStartISO:{billId:entry}}}
+   entry = {paid,amount,paidDate,note,txnId,addExpense,updatedAt}
+   A paid bill can link to a Bills & Utilities expense transaction
+   (txn.billRef = cycleStart+":"+billId) so spending is counted once. */
+var BILL_DEFS=[
+ {id:"electricity",name:"Electricity",icon:"⚡",color:"#e0a32e"},
+ {id:"water",name:"Water",icon:"💧",color:"#1d5fa8"},
+ {id:"phone",name:"Phone",icon:"📱",color:"#2a9d8f"},
+ {id:"internet",name:"Internet",icon:"🌐",color:"#7a5fb0"},
+ {id:"gas",name:"Gas",icon:"🔥",color:"#d97b29"}];
+function billDef(id){for(var i=0;i<BILL_DEFS.length;i++)
+ if(BILL_DEFS[i].id===id)return BILL_DEFS[i];return null}
+function defaultBills(){return{dueDays:{},cycles:{}}}
+function sanitizeBillEntry(e){
+ if(!e||typeof e!=="object")return null;
+ return{paid:!!e.paid,
+  amount:Math.max(0,safeNum(e.amount)),
+  paidDate:isValidISODate(e.paidDate)?e.paidDate:"",
+  note:String(e.note||"").slice(0,200),
+  txnId:e.txnId?String(e.txnId):"",
+  addExpense:e.addExpense!==false,
+  updatedAt:String(e.updatedAt||"")}}
+function sanitizeBills(b){
+ var out=defaultBills();
+ if(!b||typeof b!=="object")return out;
+ if(b.dueDays&&typeof b.dueDays==="object")
+  BILL_DEFS.forEach(function(d){
+   var day=parseInt(b.dueDays[d.id]);
+   if(day>=1&&day<=31)out.dueDays[d.id]=day});
+ if(b.cycles&&typeof b.cycles==="object")
+  Object.keys(b.cycles).forEach(function(cs){
+   if(!isValidISODate(cs))return;
+   var cyc=b.cycles[cs];if(!cyc||typeof cyc!=="object")return;
+   var clean={};
+   BILL_DEFS.forEach(function(d){
+    var e=sanitizeBillEntry(cyc[d.id]);if(e)clean[d.id]=e});
+   if(Object.keys(clean).length)out.cycles[cs]=clean});
+ return out}
+/* The calendar date a due-day falls on inside a salary cycle
+   (cycle spans two months, e.g. 25 Dec → 24 Jan). */
+function billDueDate(cycle,dueDay){
+ dueDay=parseInt(dueDay);
+ if(!cycle||!(dueDay>=1&&dueDay<=31))return "";
+ var s=parseISO(cycle.start);
+ for(var k=0;k<2;k++){
+  var y=s.getFullYear(),m=s.getMonth()+k;
+  var last=new Date(y,m+1,0).getDate();
+  var cand=iso(new Date(y,m,Math.min(dueDay,last)));
+  if(cand>=cycle.start&&cand<=cycle.end)return cand}
+ return ""}
+function billsForCycle(bills,cycle,today){
+ bills=sanitizeBills(bills);
+ var entries=bills.cycles[cycle.start]||{};
+ return BILL_DEFS.map(function(d){
+  var e=entries[d.id]||{paid:false,amount:0,paidDate:"",note:"",
+   txnId:"",addExpense:true,updatedAt:""};
+  var dueDate=billDueDate(cycle,bills.dueDays[d.id]);
+  return{id:d.id,name:d.name,icon:d.icon,color:d.color,
+   paid:!!e.paid,amount:safeNum(e.amount),paidDate:e.paidDate||"",
+   note:e.note||"",txnId:e.txnId||"",addExpense:e.addExpense!==false,
+   dueDay:bills.dueDays[d.id]||0,dueDate:dueDate,
+   overdue:!e.paid&&!!dueDate&&!!today&&today>dueDate}})}
+function billSummary(bills,cycle,today){
+ var items=billsForCycle(bills,cycle,today);
+ var paidCount=0,paidAmount=0,totalAmount=0;
+ items.forEach(function(it){
+  totalAmount+=it.amount;
+  if(it.paid){paidCount++;paidAmount+=it.amount}});
+ return{items:items,paidCount:paidCount,totalCount:items.length,
+  paidAmount:paidAmount,totalAmount:totalAmount,
+  overdueCount:items.filter(function(i){return i.overdue}).length}}
+/* Previous cycle's amount for a bill (prefill hint), 0 if none. */
+function lastBillAmount(bills,cycleStart,billId){
+ bills=sanitizeBills(bills);
+ var starts=Object.keys(bills.cycles).filter(function(cs){
+  return cs<cycleStart}).sort().reverse();
+ for(var i=0;i<starts.length;i++){
+  var e=bills.cycles[starts[i]][billId];
+  if(e&&safeNum(e.amount)>0)return safeNum(e.amount)}
+ return 0}
+/* Apply a checklist change to a state-like {txns,bills,categories}.
+   opts: {paid,amount,paidDate,note,addExpense,dueDay,now,idGen}
+   Paid + addExpense + amount>0 creates/updates the linked expense;
+   unchecking (or addExpense off) removes it. Returns the entry. */
+function setBillEntry(data,cycleStart,billId,opts){
+ opts=opts||{};
+ var def=billDef(billId);if(!def)return null;
+ if(!data.bills||typeof data.bills!=="object")data.bills=defaultBills();
+ data.bills=sanitizeBills(data.bills);
+ if(!Array.isArray(data.txns))data.txns=[];
+ if(opts.dueDay!==undefined){
+  var day=parseInt(opts.dueDay);
+  if(day>=1&&day<=31)data.bills.dueDays[billId]=day;
+  else delete data.bills.dueDays[billId]}
+ var cyc=data.bills.cycles[cycleStart]||
+  (data.bills.cycles[cycleStart]={});
+ var prev=cyc[billId]||{paid:false,amount:0,paidDate:"",note:"",
+  txnId:"",addExpense:true,updatedAt:""};
+ var entry={paid:!!opts.paid,
+  amount:Math.max(0,safeNum(opts.amount!==undefined?opts.amount:prev.amount)),
+  paidDate:opts.paid?(isValidISODate(opts.paidDate)?opts.paidDate:prev.paidDate):"",
+  note:String(opts.note!==undefined?opts.note:prev.note||"").slice(0,200),
+  txnId:prev.txnId||"",
+  addExpense:opts.addExpense!==undefined?!!opts.addExpense:prev.addExpense!==false,
+  updatedAt:opts.now||new Date().toISOString()};
+ var ref=cycleStart+":"+billId;
+ var wantTxn=entry.paid&&entry.addExpense&&entry.amount>0;
+ if(wantTxn){
+  var cat="Bills & Utilities";
+  if(Array.isArray(data.categories)&&data.categories.length&&
+     !data.categories.some(function(c){return c.name===cat}))cat="Other";
+  var existing=null;
+  data.txns.forEach(function(t){
+   if(entry.txnId&&t.id===entry.txnId)existing=t;
+   else if(t.billRef===ref&&!existing)existing=t});
+  var rec={id:existing?existing.id:
+    (entry.txnId||(opts.idGen?opts.idGen():"bill-"+ref)),
+   date:entry.paidDate||cycleStart,
+   desc:def.name+" bill",amount:entry.amount,category:cat,
+   type:"expense",account:"Savings",excluded:false,card:"",billRef:ref};
+  if(existing)Object.assign(existing,rec);
+  else data.txns.push(rec);
+  entry.txnId=rec.id}
+ else{
+  /* Unpaid, or expense not wanted: remove any linked transaction. */
+  data.txns=data.txns.filter(function(t){
+   return !(t.billRef===ref||(entry.txnId&&t.id===entry.txnId))});
+  entry.txnId=""}
+ cyc[billId]=entry;
+ return entry}
+/* After a merge/restore, make linked transactions match checklist
+   entries: drop links for unpaid bills, recreate missing paid ones. */
+function reconcileBillTxns(data){
+ if(!data||typeof data!=="object")return data;
+ data.bills=sanitizeBills(data.bills);
+ if(!Array.isArray(data.txns))data.txns=[];
+ Object.keys(data.bills.cycles).forEach(function(cs){
+  BILL_DEFS.forEach(function(d){
+   var e=data.bills.cycles[cs][d.id];if(!e)return;
+   var ref=cs+":"+d.id;
+   var linked=data.txns.filter(function(t){return t.billRef===ref});
+   if(!(e.paid&&e.addExpense&&e.amount>0)){
+    if(linked.length||e.txnId){
+     data.txns=data.txns.filter(function(t){
+      return !(t.billRef===ref||(e.txnId&&t.id===e.txnId))});
+     e.txnId=""}
+    return}
+   if(!linked.length){
+    setBillEntry(data,cs,d.id,{paid:true,amount:e.amount,
+     paidDate:e.paidDate||cs,note:e.note,addExpense:true,
+     now:e.updatedAt||undefined})}
+   else if(linked.length>1){
+    var keep=linked.filter(function(t){return t.id===e.txnId})[0]||linked[0];
+    data.txns=data.txns.filter(function(t){
+     return t.billRef!==ref||t===keep});
+    e.txnId=keep.id}
+   else e.txnId=linked[0].id})});
+ return data}
+/* Merge two bills objects: due-days union (local wins), entries union
+   by cycle+bill — later updatedAt wins, tie goes to the paid entry. */
+function mergeBills(local,remote){
+ var a=sanitizeBills(local),b=sanitizeBills(remote);
+ var out=defaultBills();
+ BILL_DEFS.forEach(function(d){
+  var day=a.dueDays[d.id]||b.dueDays[d.id];
+  if(day)out.dueDays[d.id]=day});
+ var starts={};
+ Object.keys(a.cycles).concat(Object.keys(b.cycles))
+  .forEach(function(cs){starts[cs]=true});
+ Object.keys(starts).forEach(function(cs){
+  var cyc={};
+  BILL_DEFS.forEach(function(d){
+   var ea=a.cycles[cs]&&a.cycles[cs][d.id];
+   var eb=b.cycles[cs]&&b.cycles[cs][d.id];
+   var win=null;
+   if(ea&&eb){
+    if(String(ea.updatedAt)>String(eb.updatedAt))win=ea;
+    else if(String(eb.updatedAt)>String(ea.updatedAt))win=eb;
+    else win=ea.paid?ea:eb}
+   else win=ea||eb;
+   if(win)cyc[d.id]=JSON.parse(JSON.stringify(win))});
+  if(Object.keys(cyc).length)out.cycles[cs]=cyc});
+ return out}
 /* Corrupted-storage recovery: never throws. Returns {state,corrupted,raw}. */
 function recoverState(raw,defaults){
  if(raw==null||raw==="")return{state:defaults,corrupted:false,raw:null};
@@ -160,6 +355,7 @@ function recoverState(raw,defaults){
   st.cards=Object.assign({},defaults.cards,parsed.cards||{});
   st.sip=Object.assign({},defaults.sip,parsed.sip||{});
   if(!Array.isArray(st.goals))st.goals=defaults.goals;
+  st.bills=sanitizeBills(parsed.bills);
   return{state:st,corrupted:false,raw:null}}
  catch(e){return{state:defaults,corrupted:true,raw:raw}}}
 function pad(n){return (n<10?"0":"")+n}
@@ -569,7 +765,8 @@ function ghMergeStates(local,remote){
   var k=g&&(g.id||g.name);
   if(g&&k&&!goalKeys[k]){merged.goals.push(JSON.parse(JSON.stringify(g)));
    goalKeys[k]=true}});
- return merged}
+ merged.bills=mergeBills(merged.bills,remote&&remote.bills);
+ return reconcileBillTxns(merged)}
 function createGhSync(opts){
  var fetchFn=opts.fetchFn;
  var timer=null,inFlight=false,queued=false;
@@ -704,7 +901,11 @@ var KhataCore={cycleFor:cycleFor,shiftCycle:shiftCycle,daysBetween:daysBetween,p
  pieSlices:pieSlices,cardStatus:cardStatus,calcEval:calcEval,
  ghPayload:ghPayload,ghParsePayload:ghParsePayload,ghMergeStates:ghMergeStates,
  ghB64Encode:ghB64Encode,ghB64Decode:ghB64Decode,ghHasData:ghHasData,
- ghStripSecrets:ghStripSecrets,createGhSync:createGhSync};
+ ghStripSecrets:ghStripSecrets,createGhSync:createGhSync,
+ BILL_DEFS:BILL_DEFS,defaultBills:defaultBills,sanitizeBills:sanitizeBills,
+ billDueDate:billDueDate,billsForCycle:billsForCycle,billSummary:billSummary,
+ lastBillAmount:lastBillAmount,setBillEntry:setBillEntry,
+ reconcileBillTxns:reconcileBillTxns,mergeBills:mergeBills};
 if(typeof module!=="undefined"&&module.exports)module.exports=KhataCore;
 /* ===== App state ===== */
 var KEY="khata_v2";
@@ -723,6 +924,7 @@ function defaultState(){return{version:2,txns:[],
         {id:"g2",name:"Next trip",target:0,saved:0,date:""}],
  settings:{salaryDay:25,trackingStart:TRACKING_START,excludeIDR:true,monthlyIncome:0,startDec25Choice:"",theme:""},
  cards:{"HDFC Card":{dueAmount:0,dueDate:""},"Scapia Card":{dueAmount:0,dueDate:""}},
+ bills:defaultBills(),
  sip:{monthly:10000,pct:12,years:10,bonus:0}}}
 var loadWarning="";
 var storageOK=true;
@@ -873,7 +1075,7 @@ var ghEngine=createGhSync({
  applyState:function(newState){
   var rec=recoverState(JSON.stringify(newState),defaultState());
   ghSuppress=true;
-  state=rec.state;state.version=2;
+  state=reconcileBillTxns(rec.state);state.version=2;
   state.settings.trackingStart=TRACKING_START;
   save();ghSuppress=false;
   viewCycle=defaultCycle();renderAll()},
@@ -937,6 +1139,23 @@ function renderHome(){
    " "+chip+"</div>"+
    "<div class='row' style='margin-top:8px'><button class='small' data-pay='"+name+"'>Pay bill</button></div>"+
    "</div>"}).join("");
+ var bills=billSummary(state.bills,c,today);
+ var billsPct=bills.totalCount?Math.round(bills.paidCount/bills.totalCount*100):0;
+ var billsHtml=bills.items.map(function(b){
+  var meta=b.paid?("Paid"+(b.paidDate?" "+fmtDate(b.paidDate):"")):
+   (b.overdue?"<span class='neg'><b>Overdue</b></span>"+
+     (b.dueDate?" · was due "+fmtDate(b.dueDate):""):
+    (b.dueDate?"Due "+fmtDate(b.dueDate):"Tap to mark paid"));
+  if(b.note)meta+=" · "+esc(b.note);
+  return "<div class='billrow"+(b.paid?" paid":"")+(b.overdue?" overdue":"")+"'>"+
+   "<input type='checkbox' data-bill-check='"+b.id+"'"+(b.paid?" checked":"")+
+   " aria-label='Mark "+esc(b.name)+" bill paid'>"+
+   "<span class='dot' style='background:"+b.color+"'></span>"+
+   "<div style='min-width:0'><div class='bname'>"+b.icon+" "+esc(b.name)+"</div>"+
+   "<div class='bmeta'>"+meta+"</div></div>"+
+   "<div class='bamt'>"+(b.amount?fmt(b.amount):"<span class='muted'>—</span>")+
+   "<div><button class='secondary small' data-bill-edit='"+b.id+"'>"+
+   (b.paid?"Edit":"Pay")+"</button></div></div></div>"}).join("");
  var pieData=categorySpend(state.txns,c);
  var pieHtml=pieChartHtml(pieData);
  var recent=state.txns.slice().sort(function(a,b){return b.date<a.date?-1:1}).slice(0,8);
@@ -957,6 +1176,15 @@ function renderHome(){
  "<div class='stat'><div class='label'>Days left</div><div class='value gold'>"+daysLeft+"</div></div>"+
  "</div></div>"+
  "<div class='card'><h2>Cards</h2>"+cardsHtml+"</div>"+
+ "<div class='card'><div class='row spread'><h2 style='margin:0'>Monthly bills</h2>"+
+ "<span class='muted'><b>"+bills.paidCount+" of "+bills.totalCount+" paid</b> · "+
+ fmt(bills.paidAmount)+" of "+fmt(bills.totalAmount)+
+ (bills.overdueCount?" · <span class='neg'>"+bills.overdueCount+" overdue</span>":"")+
+ "</span></div>"+
+ "<div class='bar'><div style='width:"+billsPct+"%;background:var(--accent)'></div></div>"+
+ "<p class='muted'>Electricity, water, phone, internet and gas for this salary cycle ("+
+ cycleLabel(c)+"). Tick a bill when paid — it can add the expense for you.</p>"+
+ billsHtml+"</div>"+
  "<div class='card'><h2>Spending by category</h2>"+pieHtml+"</div>"+
  "<div class='card'><h2>Budgets this cycle</h2>"+(budgetHtml||"<div class='empty'>No budgets set</div>")+"</div>"+
  "<div class='card'><h2>Recent</h2>"+
@@ -964,6 +1192,13 @@ function renderHome(){
  "</div>";
  document.querySelectorAll("[data-pay]").forEach(function(b){
   b.onclick=function(){openPayBill(b.getAttribute("data-pay"))}});
+ document.querySelectorAll("[data-bill-edit]").forEach(function(b){
+  b.onclick=function(){openBillForm(b.getAttribute("data-bill-edit"))}});
+ document.querySelectorAll("[data-bill-check]").forEach(function(cb){
+  cb.onchange=function(){
+   var id=cb.getAttribute("data-bill-check");
+   if(cb.checked){cb.checked=false;openBillForm(id)}
+   else uncheckBill(id)}});
  $("cyc-prev").onclick=function(){viewCycle=shiftCycle(viewCycle,state.settings.salaryDay,-1);renderHome()};
  $("cyc-next").onclick=function(){viewCycle=shiftCycle(viewCycle,state.settings.salaryDay,1);renderHome()};
  bindTxnRows($("page-home"))}
@@ -1021,6 +1256,68 @@ function openPayBill(name){
    type:"transfer",account:"Savings",card:name,excluded:false});
   save();closeModal();renderAll();
   toast(name+" payment recorded ✓")}}
+function uncheckBill(id){
+ var def=billDef(id);if(!def)return;
+ var c=viewCycle;
+ var item=billsForCycle(state.bills,c,iso(new Date()))
+  .filter(function(b){return b.id===id})[0];
+ confirmModal("Mark "+def.name+" unpaid?",
+  "For the "+cycleLabel(c)+" cycle."+
+  (item&&item.txnId?" The linked "+fmt(item.amount)+
+   " expense transaction will also be removed.":""),
+  "Mark unpaid",function(){
+   setBillEntry(state,c.start,id,{paid:false});
+   save();renderAll();toast(def.name+" marked unpaid")});
+ renderHome()}
+function openBillForm(id){
+ var def=billDef(id);if(!def)return;
+ var c=viewCycle,today=iso(new Date());
+ var item=billsForCycle(state.bills,c,today)
+  .filter(function(b){return b.id===id})[0];
+ var lastAmt=lastBillAmount(state.bills,c.start,id);
+ var amount=item.amount||lastAmt||"";
+ var paidDate=item.paidDate||
+  (today<c.start?c.start:(today>c.end?c.end:today));
+ var linkedExists=!!(item.txnId&&state.txns.some(function(t){
+  return t.id===item.txnId||t.billRef===c.start+":"+id}));
+ openModal("<h2>"+def.icon+" "+esc(def.name)+" bill</h2>"+
+ "<p class='muted'>Salary cycle "+cycleLabel(c)+
+ (item.overdue?" · <span class='neg'><b>overdue</b></span>":"")+
+ (lastAmt&&!item.amount?" · last cycle "+fmt(lastAmt):"")+"</p>"+
+ "<label>Amount ₹</label><div class='row'>"+
+ "<input id='bill-amt' class='field' type='number' inputmode='decimal' min='0' step='any' value='"+amount+"'>"+
+ "<button class='secondary' id='bill-calc' type='button' aria-label='Open calculator'>🧮</button></div>"+
+ "<div class='row'><div class='field'><label>Paid date</label>"+
+ "<input id='bill-date' type='date' value='"+paidDate+"'></div>"+
+ "<div class='field'><label>Due day of month (optional)</label>"+
+ "<input id='bill-due' type='number' inputmode='numeric' min='1' max='31' "+
+ "placeholder='e.g. 10' value='"+(item.dueDay||"")+"'></div></div>"+
+ "<label>Note (optional)</label>"+
+ "<input id='bill-note' value='"+esc(item.note)+"' placeholder='e.g. paid via UPI'>"+
+ "<div class='checkrow'><input type='checkbox' id='bill-expense'"+
+ ((item.paid?linkedExists:item.addExpense)?" checked":"")+">"+
+ "<span>Add as expense (Bills &amp; Utilities, from Savings)</span></div>"+
+ "<div class='row' style='margin-top:14px'>"+
+ (item.paid?"<button class='danger' id='bill-unpay'>Mark unpaid</button>":"")+
+ "<button class='secondary' id='bill-cancel'>Cancel</button>"+
+ "<button id='bill-save' style='flex:1'>"+
+ (item.paid?"Save changes":"Mark paid ✓")+"</button></div>");
+ $("bill-cancel").onclick=closeModal;
+ $("bill-calc").onclick=function(){openCalc("bill-amt")};
+ if(item.paid)$("bill-unpay").onclick=function(){
+  closeModal();uncheckBill(id)};
+ $("bill-save").onclick=function(){
+  var amt=parseFloat($("bill-amt").value);
+  var addExp=$("bill-expense").checked;
+  if(addExp&&!(amt>0)){
+   toast("Enter the amount, or untick “Add as expense”");return}
+  if(!$("bill-date").value){toast("Pick the paid date");return}
+  setBillEntry(state,c.start,id,{paid:true,
+   amount:isFinite(amt)?amt:0,paidDate:$("bill-date").value,
+   note:$("bill-note").value.trim(),addExpense:addExp,
+   dueDay:$("bill-due").value,idGen:uid});
+  save();closeModal();renderAll();
+  toast(def.name+" bill paid ✓")}}
 function bindTxnRows(root){
  root.querySelectorAll("[data-edit]").forEach(function(el){
   el.onclick=function(){openTxnForm(el.getAttribute("data-edit"))}})}
@@ -1092,6 +1389,12 @@ function openTxnForm(id,prefill){
  if(t)$("t-del").onclick=function(){
   confirmModal("Delete transaction?","This cannot be undone.","Delete",function(){
    state.txns=state.txns.filter(function(x){return x.id!==id});
+   /* Deleting a bill's linked expense keeps the bill ticked paid,
+      just unlinked — it can be re-added from the checklist. */
+   if(t.billRef){var p=t.billRef.split(":");
+    var e=state.bills&&state.bills.cycles[p[0]]&&
+     state.bills.cycles[p[0]][p[1]];
+    if(e&&e.txnId===id)e.txnId=""}
    save();renderAll();toast("Deleted")})};
  var quick=$("t-quick");
  if(quick)quick.onchange=function(){applyQuick(this.value)};
@@ -1107,7 +1410,14 @@ function openTxnForm(id,prefill){
   var rec={id:t?t.id:uid(),date:$("t-date").value,desc:desc,amount:amount,
    category:cat,type:typeForCategory(cat),account:$("t-acc").value,
    card:$("t-card")?$("t-card").value:"",
+   billRef:t&&t.billRef?t.billRef:"",
    excluded:$("t-excl").checked};
+  /* Editing a bill's linked expense keeps the checklist in step. */
+  if(rec.billRef){var bp=rec.billRef.split(":");
+   var be=state.bills&&state.bills.cycles[bp[0]]&&
+    state.bills.cycles[bp[0]][bp[1]];
+   if(be){be.amount=amount;be.paidDate=rec.date;be.txnId=rec.id;
+    be.updatedAt=new Date().toISOString()}}
   if(t){var i=state.txns.findIndex(function(x){return x.id===id});state.txns[i]=rec}
   else state.txns.push(rec);
   save();closeModal();renderAll();toast("Saved ✓")}}
@@ -1501,7 +1811,7 @@ function renderMore(){
     "Restore",function(){
      restored.version=2;
      restored.settings.trackingStart=TRACKING_START;
-     state=restored;viewCycle=defaultCycle();
+     state=reconcileBillTxns(restored);viewCycle=defaultCycle();
      save();renderAll();toast("Backup restored ✓")})})
   .catch(function(){toast("Could not read that file — nothing changed")})};
  $("bk-fresh").onclick=function(){
