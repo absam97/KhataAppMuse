@@ -134,7 +134,7 @@ header .headrow{display:flex;justify-content:space-between;align-items:flex-star
 var CATEGORY_COLORS={"Groceries":"#5b8c5a","Eating Out":"#d97b29","Transport/Fuel":"#1d5fa8","Shopping":"#b0527a","Bills & Utilities":"#e0a32e","Rent/Home":"#4a6fa5","Health":"#c2504a","Travel":"#2a9d8f","Entertainment":"#7a5fb0","Subscriptions":"#3a8ea5","Family/People":"#8a7a3a","Investments":"#0d6e4f","Other":"#708090","Salary":"#3ecf92","Bonus":"#e8b34b","Other Income":"#2a9d8f","Card Payment":"#4a6fa5","People Transfer":"#946b9e"};
 var COLOR_ROTATION=["#0d6e4f","#e0a32e","#1d5fa8","#c2504a","#7a5fb0","#2a9d8f","#d97b29","#5b8c5a","#b0527a","#4a6fa5","#8a7a3a","#3a8ea5"];
 var TRACKING_START="2026-12-25";
-var APP_VERSION="2.4";
+var APP_VERSION="2.5";
 function safeNum(n){n=Number(n);return isFinite(n)?n:0}
 function isValidISODate(s){if(!/^\d{4}-\d{2}-\d{2}$/.test(String(s||"")))return false;
  var p=String(s).split("-"),y=+p[0],m=+p[1],d=+p[2];
@@ -155,7 +155,8 @@ function sanitizeTxns(txns){if(!Array.isArray(txns))return[];
    type:["income","expense","transfer"].indexOf(t.type)>=0?t.type:"expense",
    account:String(t.account||"Savings"),excluded:!!t.excluded,
    card:t.card?String(t.card):"",
-   billRef:t.billRef?String(t.billRef):""}})}
+   billRef:t.billRef?String(t.billRef):"",
+   bonusRef:t.bonusRef?String(t.bonusRef):""}})}
 /* ===== Monthly bills checklist =====
    Abdul named electricity, water, phone, internet and gas (5 bills).
    state.bills = {dueDays:{billId:dayOfMonth},
@@ -342,6 +343,147 @@ function mergeBills(local,remote){
    if(win)cyc[d.id]=JSON.parse(JSON.stringify(win))});
   if(Object.keys(cyc).length)out.cycles[cs]=cyc});
  return out}
+/* ===== Bonus section =====
+   state.bonuses = [{id,amount,date,source,status,note,txnId,
+                     alloc:{sip,goals,spending},updatedAt}]
+   status "expected" is planning only — it never counts as income.
+   Marking "received" creates/updates a linked Bonus income
+   transaction (txn.bonusRef = bonus id); flipping back to expected
+   removes it, so income is counted exactly once. */
+function defaultBonuses(){return[{id:"bonus-march",amount:0,
+ date:"2027-03-25",source:"March bonus",status:"expected",note:"",
+ txnId:"",alloc:{sip:50,goals:30,spending:20},updatedAt:""}]}
+function clampPct(v){v=safeNum(v);return Math.min(100,Math.max(0,v))}
+function sanitizeAlloc(a){a=(a&&typeof a==="object")?a:{};
+ return{sip:clampPct(a.sip),goals:clampPct(a.goals),
+  spending:clampPct(a.spending)}}
+function sanitizeBonus(b){
+ if(!b||typeof b!=="object")return null;
+ return{id:b.id?String(b.id):("bonus-"+Math.random().toString(36).slice(2,10)),
+  amount:Math.max(0,safeNum(b.amount)),
+  date:isValidISODate(b.date)?b.date:"",
+  source:String(b.source||"Bonus").slice(0,120),
+  status:b.status==="received"?"received":"expected",
+  note:String(b.note||"").slice(0,200),
+  txnId:b.txnId?String(b.txnId):"",
+  alloc:sanitizeAlloc(b.alloc),
+  updatedAt:String(b.updatedAt||"")}}
+function sanitizeBonuses(list){
+ if(!Array.isArray(list))return defaultBonuses();
+ var seen={},out=[];
+ list.forEach(function(b){var clean=sanitizeBonus(b);
+  if(clean&&!seen[clean.id]){seen[clean.id]=true;out.push(clean)}});
+ return out}
+/* Allocation planner math: percentages of the bonus amount.
+   Percentages need not sum to 100 — the remainder is unallocated. */
+function bonusAllocation(amount,alloc){
+ amount=Math.max(0,safeNum(amount));alloc=sanitizeAlloc(alloc);
+ var sip=amount*alloc.sip/100,goals=amount*alloc.goals/100,
+  spending=amount*alloc.spending/100;
+ return{sip:sip,goals:goals,spending:spending,
+  allocated:sip+goals+spending,
+  unallocated:amount-(sip+goals+spending),
+  pctTotal:alloc.sip+alloc.goals+alloc.spending}}
+function bonusSummary(bonuses,year){
+ var list=sanitizeBonuses(bonuses);
+ var received=0,receivedYear=0,expected=0,nextExpected=null;
+ list.forEach(function(b){
+  if(b.status==="received"){received+=b.amount;
+   if(b.date&&+b.date.slice(0,4)===year)receivedYear+=b.amount}
+  else{expected+=b.amount;
+   if(b.amount>0&&(!nextExpected||
+      (b.date&&(!nextExpected.date||b.date<nextExpected.date))))
+    nextExpected=b}});
+ return{received:received,receivedYear:receivedYear,
+  expected:expected,nextExpected:nextExpected,count:list.length}}
+/* Create/update a bonus on a state-like {txns,bonuses,categories}.
+   Received + amount>0 links a Bonus income txn; expected removes it. */
+function setBonus(data,bonus,opts){
+ opts=opts||{};
+ if(!data||typeof data!=="object")return null;
+ if(!Array.isArray(data.txns))data.txns=[];
+ data.bonuses=sanitizeBonuses(data.bonuses);
+ var clean=sanitizeBonus(bonus);if(!clean)return null;
+ if(opts.idGen&&!bonus.id)clean.id=opts.idGen();
+ clean.updatedAt=opts.now!==undefined?opts.now:new Date().toISOString();
+ var idx=-1;
+ data.bonuses.forEach(function(b,i){if(b.id===clean.id)idx=i});
+ var prev=idx>=0?data.bonuses[idx]:null;
+ if(prev&&prev.txnId&&!clean.txnId)clean.txnId=prev.txnId;
+ var wantTxn=clean.status==="received"&&clean.amount>0;
+ if(wantTxn){
+  var cat="Bonus";
+  if(Array.isArray(data.categories)&&data.categories.length&&
+     !data.categories.some(function(c){return c.name===cat}))
+   cat="Other Income";
+  var existing=null;
+  data.txns.forEach(function(t){
+   if(clean.txnId&&t.id===clean.txnId)existing=t;
+   else if(t.bonusRef===clean.id&&!existing)existing=t});
+  var rec={id:existing?existing.id:
+    (clean.txnId||(opts.idGen?opts.idGen():"bonus-txn-"+clean.id)),
+   date:clean.date||iso(new Date()),
+   desc:clean.source||"Bonus",amount:clean.amount,category:cat,
+   type:"income",account:"Savings",excluded:false,card:"",
+   billRef:"",bonusRef:clean.id};
+  if(existing)Object.assign(existing,rec);
+  else data.txns.push(rec);
+  clean.txnId=rec.id}
+ else{
+  data.txns=data.txns.filter(function(t){
+   return !(t.bonusRef===clean.id||
+    (clean.txnId&&t.id===clean.txnId))});
+  clean.txnId=""}
+ if(idx>=0)data.bonuses[idx]=clean;else data.bonuses.push(clean);
+ return clean}
+function deleteBonus(data,id){
+ if(!data||typeof data!=="object")return false;
+ data.bonuses=sanitizeBonuses(data.bonuses);
+ var target=null;
+ data.bonuses=data.bonuses.filter(function(b){
+  if(b.id===id){target=b;return false}return true});
+ if(!target)return false;
+ if(Array.isArray(data.txns))
+  data.txns=data.txns.filter(function(t){
+   return !(t.bonusRef===id||(target.txnId&&t.id===target.txnId))});
+ return true}
+/* After merge/restore: linked txns match bonus status exactly —
+   expected bonuses have none, received have exactly one. */
+function reconcileBonusTxns(data){
+ if(!data||typeof data!=="object")return data;
+ data.bonuses=sanitizeBonuses(data.bonuses);
+ if(!Array.isArray(data.txns))data.txns=[];
+ data.bonuses.forEach(function(b){
+  var linked=data.txns.filter(function(t){return t.bonusRef===b.id});
+  if(!(b.status==="received"&&b.amount>0)){
+   if(linked.length||b.txnId){
+    data.txns=data.txns.filter(function(t){
+     return !(t.bonusRef===b.id||(b.txnId&&t.id===b.txnId))});
+    b.txnId=""}
+   return}
+  if(linked.length>1){
+   var keep=linked.filter(function(t){return t.id===b.txnId})[0]||linked[0];
+   data.txns=data.txns.filter(function(t){
+    return t.bonusRef!==b.id||t===keep})}
+  /* (Re)link and sync amount/date/source from the winning bonus. */
+  setBonus(data,b,{now:b.updatedAt})});
+ /* Drop orphan bonus-linked txns whose bonus no longer exists. */
+ var ids={};data.bonuses.forEach(function(b){ids[b.id]=true});
+ data.txns=data.txns.filter(function(t){
+  return !t.bonusRef||ids[t.bonusRef]});
+ return data}
+/* Merge bonuses: union by id, later updatedAt wins. */
+function mergeBonuses(local,remote){
+ var out=[],byId={};
+ sanitizeBonuses(local).concat(sanitizeBonuses(remote))
+  .forEach(function(b){
+   var prev=byId[b.id];
+   if(!prev){byId[b.id]=b;out.push(b)}
+   else if(String(b.updatedAt)>String(prev.updatedAt)){
+    out[out.indexOf(prev)]=b;byId[b.id]=b}});
+ return out}
+function reconcileLinkedTxns(data){
+ return reconcileBonusTxns(reconcileBillTxns(data))}
 /* Corrupted-storage recovery: never throws. Returns {state,corrupted,raw}. */
 function recoverState(raw,defaults){
  if(raw==null||raw==="")return{state:defaults,corrupted:false,raw:null};
@@ -356,20 +498,36 @@ function recoverState(raw,defaults){
   st.sip=Object.assign({},defaults.sip,parsed.sip||{});
   if(!Array.isArray(st.goals))st.goals=defaults.goals;
   st.bills=sanitizeBills(parsed.bills);
+  st.bonuses=parsed.bonuses===undefined?defaultBonuses()
+   :sanitizeBonuses(parsed.bonuses);
+  st.settings.salaryDay=clampSalaryDay(st.settings.salaryDay);
   return{state:st,corrupted:false,raw:null}}
  catch(e){return{state:defaults,corrupted:true,raw:raw}}}
 function pad(n){return (n<10?"0":"")+n}
 function iso(d){return d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate())}
 function parseISO(s){var p=String(s).split("-");return new Date(+p[0],+p[1]-1,+p[2])}
-function cycleFor(dateStr,day){day=Math.min(28,Math.max(1,parseInt(day)||25));
+/* Salary day is variable (Abdul's salary landed on the 24th).
+   Days 29-31 are allowed and clamp to month-end in short months:
+   salary day 31 => cycle starts 31 Jan, 28 Feb, 31 Mar... */
+function clampSalaryDay(day){
+ day=parseInt(day);if(!(day>=1))return 25;
+ return Math.min(31,day)}
+function cycleStartDate(year,month,day){
+ var last=new Date(year,month+1,0).getDate();
+ return new Date(year,month,Math.min(day,last))}
+function cycleFor(dateStr,day){day=clampSalaryDay(day);
  if(!isValidISODate(dateStr))dateStr=iso(new Date());
- var d=parseISO(dateStr);var start;
- if(d.getDate()>=day)start=new Date(d.getFullYear(),d.getMonth(),day);
- else start=new Date(d.getFullYear(),d.getMonth()-1,day);
- var end=new Date(start.getFullYear(),start.getMonth()+1,day-1);
+ var d=parseISO(dateStr);
+ var cand=cycleStartDate(d.getFullYear(),d.getMonth(),day);
+ var start=iso(d)>=iso(cand)?cand
+  :cycleStartDate(d.getFullYear(),d.getMonth()-1,day);
+ var next=cycleStartDate(start.getFullYear(),start.getMonth()+1,day);
+ var end=new Date(next.getFullYear(),next.getMonth(),next.getDate()-1);
  return{start:iso(start),end:iso(end)}}
-function shiftCycle(cycle,day,dir){var s=parseISO(cycle.start);
- return cycleFor(iso(new Date(s.getFullYear(),s.getMonth()+dir,day)),day)}
+function shiftCycle(cycle,day,dir){day=clampSalaryDay(day);
+ var s=parseISO(cycle.start);
+ var target=cycleStartDate(s.getFullYear(),s.getMonth()+(dir||0),day);
+ return cycleFor(iso(target),day)}
 function daysBetween(a,b){if(!isValidISODate(a)||!isValidISODate(b))return 0;
  return Math.round((parseISO(b)-parseISO(a))/86400000)}
 function fmt(n){n=safeNum(n);var neg=n<0;n=Math.abs(Math.round(n));var s=String(n);
@@ -766,7 +924,8 @@ function ghMergeStates(local,remote){
   if(g&&k&&!goalKeys[k]){merged.goals.push(JSON.parse(JSON.stringify(g)));
    goalKeys[k]=true}});
  merged.bills=mergeBills(merged.bills,remote&&remote.bills);
- return reconcileBillTxns(merged)}
+ merged.bonuses=mergeBonuses(merged.bonuses,remote&&remote.bonuses);
+ return reconcileLinkedTxns(merged)}
 function createGhSync(opts){
  var fetchFn=opts.fetchFn;
  var timer=null,inFlight=false,queued=false;
@@ -905,7 +1064,12 @@ var KhataCore={cycleFor:cycleFor,shiftCycle:shiftCycle,daysBetween:daysBetween,p
  BILL_DEFS:BILL_DEFS,defaultBills:defaultBills,sanitizeBills:sanitizeBills,
  billDueDate:billDueDate,billsForCycle:billsForCycle,billSummary:billSummary,
  lastBillAmount:lastBillAmount,setBillEntry:setBillEntry,
- reconcileBillTxns:reconcileBillTxns,mergeBills:mergeBills};
+ reconcileBillTxns:reconcileBillTxns,mergeBills:mergeBills,
+ clampSalaryDay:clampSalaryDay,defaultBonuses:defaultBonuses,
+ sanitizeBonuses:sanitizeBonuses,bonusAllocation:bonusAllocation,
+ bonusSummary:bonusSummary,setBonus:setBonus,deleteBonus:deleteBonus,
+ reconcileBonusTxns:reconcileBonusTxns,mergeBonuses:mergeBonuses,
+ reconcileLinkedTxns:reconcileLinkedTxns};
 if(typeof module!=="undefined"&&module.exports)module.exports=KhataCore;
 /* ===== App state ===== */
 var KEY="khata_v2";
@@ -925,6 +1089,7 @@ function defaultState(){return{version:2,txns:[],
  settings:{salaryDay:25,trackingStart:TRACKING_START,excludeIDR:true,monthlyIncome:0,startDec25Choice:"",theme:""},
  cards:{"HDFC Card":{dueAmount:0,dueDate:""},"Scapia Card":{dueAmount:0,dueDate:""}},
  bills:defaultBills(),
+ bonuses:defaultBonuses(),
  sip:{monthly:10000,pct:12,years:10,bonus:0}}}
 var loadWarning="";
 var storageOK=true;
@@ -1075,7 +1240,7 @@ var ghEngine=createGhSync({
  applyState:function(newState){
   var rec=recoverState(JSON.stringify(newState),defaultState());
   ghSuppress=true;
-  state=reconcileBillTxns(rec.state);state.version=2;
+  state=reconcileLinkedTxns(rec.state);state.version=2;
   state.settings.trackingStart=TRACKING_START;
   save();ghSuppress=false;
   viewCycle=defaultCycle();renderAll()},
@@ -1395,6 +1560,12 @@ function openTxnForm(id,prefill){
     var e=state.bills&&state.bills.cycles[p[0]]&&
      state.bills.cycles[p[0]][p[1]];
     if(e&&e.txnId===id)e.txnId=""}
+   /* Deleting a received bonus's income txn flips it back to
+      Expected, so it is not recreated on the next sync/restore. */
+   if(t.bonusRef){state.bonuses=sanitizeBonuses(state.bonuses);
+    state.bonuses.forEach(function(bn){
+     if(bn.id===t.bonusRef){bn.status="expected";bn.txnId="";
+      bn.updatedAt=new Date().toISOString()}})}
    save();renderAll();toast("Deleted")})};
  var quick=$("t-quick");
  if(quick)quick.onchange=function(){applyQuick(this.value)};
@@ -1411,6 +1582,7 @@ function openTxnForm(id,prefill){
    category:cat,type:typeForCategory(cat),account:$("t-acc").value,
    card:$("t-card")?$("t-card").value:"",
    billRef:t&&t.billRef?t.billRef:"",
+   bonusRef:t&&t.bonusRef?t.bonusRef:"",
    excluded:$("t-excl").checked};
   /* Editing a bill's linked expense keeps the checklist in step. */
   if(rec.billRef){var bp=rec.billRef.split(":");
@@ -1418,6 +1590,12 @@ function openTxnForm(id,prefill){
     state.bills.cycles[bp[0]][bp[1]];
    if(be){be.amount=amount;be.paidDate=rec.date;be.txnId=rec.id;
     be.updatedAt=new Date().toISOString()}}
+  /* Editing a received bonus's income txn keeps the bonus in step. */
+  if(rec.bonusRef){state.bonuses=sanitizeBonuses(state.bonuses);
+   state.bonuses.forEach(function(bn){
+    if(bn.id===rec.bonusRef){bn.amount=amount;bn.date=rec.date;
+     bn.source=desc;bn.txnId=rec.id;
+     bn.updatedAt=new Date().toISOString()}})}
   if(t){var i=state.txns.findIndex(function(x){return x.id===id});state.txns[i]=rec}
   else state.txns.push(rec);
   save();closeModal();renderAll();toast("Saved ✓")}}
@@ -1605,6 +1783,32 @@ function renderMore(){
  var sip=state.sip;
  var proj=sipProjection(+sip.monthly||0,+sip.pct||0,+sip.years||0,+sip.bonus||0);
  var maxV=proj.yearly.length?Math.max(1,proj.yearly[proj.yearly.length-1].value):1;
+
+ var bonusSum=bonusSummary(state.bonuses,new Date().getFullYear());
+ var bonusRows=sanitizeBonuses(state.bonuses).slice()
+  .sort(function(a,b){return (a.date||"9999")<(b.date||"9999")?-1:1})
+  .map(function(b){
+   var alloc=bonusAllocation(b.amount,b.alloc);
+   var chip=b.status==="received"
+    ?"<span class='statuschip paid'>Received ✓</span>"
+    :"<span class='statuschip partial'>Expected</span>";
+   return "<div class='catline'><div class='row spread'>"+
+   "<span><span class='dot' style='background:#e8b34b'></span> <b>"+
+   esc(b.source)+"</b> "+chip+"</span>"+
+   "<span><b>"+fmt(b.amount)+"</b></span></div>"+
+   "<div class='muted'>"+(b.date?fmtDate(b.date):"No date")+
+   (b.note?" · "+esc(b.note):"")+
+   (b.amount>0?" · plan: SIP "+fmt(alloc.sip)+" ("+b.alloc.sip+"%)"+
+    " · Goals "+fmt(alloc.goals)+" ("+b.alloc.goals+"%)"+
+    " · Spending "+fmt(alloc.spending)+" ("+b.alloc.spending+"%)"+
+    (alloc.unallocated>0?" · Unallocated "+fmt(alloc.unallocated):""):"")+
+   "</div>"+
+   "<div class='row' style='margin-top:8px'>"+
+   (b.status==="expected"
+    ?"<button class='small' data-bonus-received='"+b.id+"'>Mark received</button>":"")+
+   "<button class='secondary small' data-bonus-edit='"+b.id+"'>Edit</button>"+
+   "<button class='danger small' data-bonus-del='"+b.id+"'>Delete</button>"+
+   "</div></div>"}).join("");
  $("page-more").innerHTML=
  "<div class='card'><h2>Card dues</h2>"+
  Object.keys(CARD_DAYS).map(function(name){var d=state.cards[name]||{};
@@ -1627,6 +1831,22 @@ function renderMore(){
  "<input id='new-cat-budget' type='number' placeholder='Budget ₹' style='flex:1'>"+
  "<button class='secondary' id='cat-add'>Add</button></div>"+
  "<button id='cat-save' style='margin-top:12px'>Save categories</button></div>"+
+
+ "<div class='card'><h2>🎁 Bonus</h2>"+
+ "<p class='muted'>Expected bonuses are planning only — they don't count "+
+ "as income until you mark them received. Received bonuses add a Bonus "+
+ "income transaction automatically.</p>"+
+ "<div class='grid'>"+
+ "<div class='stat'><div class='label'>Received in "+new Date().getFullYear()+
+ "</div><div class='value pos'>"+fmt(bonusSum.receivedYear)+"</div></div>"+
+ "<div class='stat'><div class='label'>Expected</div><div class='value gold'>"+
+ fmt(bonusSum.expected)+"</div>"+
+ (bonusSum.nextExpected?"<div class='muted'>Next: "+
+  esc(bonusSum.nextExpected.source)+" "+fmt(bonusSum.nextExpected.amount)+
+  (bonusSum.nextExpected.date?" · "+fmtDate(bonusSum.nextExpected.date):"")+
+  "</div>":"")+"</div></div>"+
+ (bonusRows||"<div class='empty'>No bonuses yet — add your March bonus below.</div>")+
+ "<button class='secondary' id='bonus-add' style='margin-top:10px'>＋ Add bonus</button></div>"+
 
  "<div class='card'><h2>Goals</h2>"+
  (state.goals.length?"":"<div class='empty'>No goals yet — add your first one below.</div>")+
@@ -1658,8 +1878,10 @@ function renderMore(){
  "<p class='muted'>Projection only — markets vary. Bonus added once a year.</p></div>"+
 
  "<div class='card'><h2>Settings</h2><div class='row'>"+
- "<div class='field'><label>Salary day of month</label>"+
- "<input id='set-salaryday' type='number' min='1' max='28' value='"+state.settings.salaryDay+"'></div>"+
+ "<div class='field'><label>Salary date (day of month)</label>"+
+ "<input id='set-salaryday' type='number' min='1' max='31' value='"+state.settings.salaryDay+"'>"+
+ "<div class='muted'>Your salary cycle starts on this day — set 24 if salary lands on the 24th. "+
+ "29–31 clamp to month-end in short months.</div></div>"+
  "<div class='field'><label>Expected salary ₹ (until salary credit is recorded)</label>"+
  "<input id='set-income' type='number' value='"+(state.settings.monthlyIncome||"")+"'></div>"+
  "<div class='field'><label>Tracking start</label>"+
@@ -1704,7 +1926,7 @@ function renderMore(){
  "<button class='danger' id='bk-fresh'>Export & clear everything</button></div>"+
  "<div class='card'><h2>About</h2>"+
  "<p class='muted'>Khata v"+APP_VERSION+" · tracking from "+fmtDate(TRACKING_START)+
- " · salary cycle from the "+state.settings.salaryDay+"th · data on this device, optionally synced to your private GitHub repo.</p></div>";
+ " · salary cycle from day "+state.settings.salaryDay+" of the month · data on this device, optionally synced to your private GitHub repo.</p></div>";
 
  $("due-save").onclick=function(){
   document.querySelectorAll("[data-due-amt]").forEach(function(el){
@@ -1736,6 +1958,27 @@ function renderMore(){
      state.categories.splice(i,1);
      state.txns.forEach(function(t){if(t.category===name)t.category="Other"});
      save();renderAll()})}});
+ $("bonus-add").onclick=function(){openBonusForm(null)};
+ document.querySelectorAll("[data-bonus-edit]").forEach(function(b){
+  b.onclick=function(){openBonusForm(b.getAttribute("data-bonus-edit"))}});
+ document.querySelectorAll("[data-bonus-del]").forEach(function(b){
+  b.onclick=function(){var id=b.getAttribute("data-bonus-del");
+   confirmModal("Delete bonus?",
+    "If it was received, its Bonus income transaction is removed too.",
+    "Delete",function(){
+     deleteBonus(state,id);save();renderAll();toast("Bonus deleted")})}});
+ document.querySelectorAll("[data-bonus-received]").forEach(function(b){
+  b.onclick=function(){var id=b.getAttribute("data-bonus-received");
+   var bonus=sanitizeBonuses(state.bonuses)
+    .filter(function(x){return x.id===id})[0];
+   if(!bonus)return;
+   if(!(bonus.amount>0)){openBonusForm(id);
+    toast("Enter the bonus amount first");return}
+   var today=iso(new Date());
+   bonus.status="received";
+   if(!bonus.date||bonus.date>today)bonus.date=today;
+   setBonus(state,bonus,{idGen:uid});
+   save();renderAll();toast("Bonus received ✓ added to income")}});
  $("goal-add").onclick=function(){openGoalForm(null)};
  document.querySelectorAll("[data-goal-edit]").forEach(function(b){
   b.onclick=function(){openGoalForm(+b.getAttribute("data-goal-edit"))}});
@@ -1751,7 +1994,7 @@ function renderMore(){
     bonus:parseFloat($("sip-b").value)||0};
    save();renderMore()}});
  $("set-save").onclick=function(){
-  var day=Math.min(28,Math.max(1,parseInt($("set-salaryday").value)||25));
+  var day=clampSalaryDay($("set-salaryday").value);
   state.settings.salaryDay=day;
   state.settings.monthlyIncome=parseFloat($("set-income").value)||0;
   state.settings.trackingStart=TRACKING_START;
@@ -1811,7 +2054,7 @@ function renderMore(){
     "Restore",function(){
      restored.version=2;
      restored.settings.trackingStart=TRACKING_START;
-     state=reconcileBillTxns(restored);viewCycle=defaultCycle();
+     state=reconcileLinkedTxns(restored);viewCycle=defaultCycle();
      save();renderAll();toast("Backup restored ✓")})})
   .catch(function(){toast("Could not read that file — nothing changed")})};
  $("bk-fresh").onclick=function(){
@@ -1822,6 +2065,68 @@ function renderMore(){
      state.settings.startDec25Choice="fresh";
      viewCycle=defaultCycle();
      save();renderAll();switchTab("home");toast("Fresh start ✓")},400)})}}
+function openBonusForm(id){
+ var b=id?sanitizeBonuses(state.bonuses)
+   .filter(function(x){return x.id===id})[0]:null;
+ var v=b||{id:"",amount:"",date:"2027-03-25",source:"March bonus",
+  status:"expected",note:"",alloc:{sip:50,goals:30,spending:20}};
+ openModal("<h2>"+(b?"Edit":"Add")+" bonus</h2>"+
+ "<label>Source / name</label><input id='bn-source' value='"+esc(v.source)+
+ "' placeholder='e.g. March bonus'>"+
+ "<div class='row'><div class='field'><label>Amount ₹</label>"+
+ "<div class='row'><input id='bn-amt' class='field' type='number' "+
+ "inputmode='decimal' min='0' step='any' value='"+(v.amount||"")+"'>"+
+ "<button class='secondary' id='bn-calc' type='button'>🧮</button></div></div>"+
+ "<div class='field'><label>Date</label>"+
+ "<input id='bn-date' type='date' value='"+(v.date||"")+"'></div></div>"+
+ "<label>Status</label><select id='bn-status'>"+
+ "<option value='expected'"+(v.status==="expected"?" selected":"")+
+ ">Expected (not counted as income yet)</option>"+
+ "<option value='received'"+(v.status==="received"?" selected":"")+
+ ">Received (adds Bonus income)</option></select>"+
+ "<label>Note (optional)</label><input id='bn-note' value='"+esc(v.note)+"'>"+
+ "<h3>Allocation plan</h3>"+
+ "<div class='row'>"+
+ "<div class='field'><label>SIP %</label><input id='bn-sip' type='number' "+
+ "min='0' max='100' value='"+v.alloc.sip+"'></div>"+
+ "<div class='field'><label>Goals %</label><input id='bn-goals' type='number' "+
+ "min='0' max='100' value='"+v.alloc.goals+"'></div>"+
+ "<div class='field'><label>Spending %</label><input id='bn-spend' type='number' "+
+ "min='0' max='100' value='"+v.alloc.spending+"'></div></div>"+
+ "<p class='muted' id='bn-alloc'></p>"+
+ "<div class='row' style='margin-top:14px'>"+
+ "<button class='secondary' id='bn-cancel'>Cancel</button>"+
+ "<button id='bn-save' style='flex:1'>Save bonus</button></div>");
+ function allocPreview(){
+  var a=bonusAllocation(parseFloat($("bn-amt").value)||0,
+   {sip:parseFloat($("bn-sip").value)||0,
+    goals:parseFloat($("bn-goals").value)||0,
+    spending:parseFloat($("bn-spend").value)||0});
+  $("bn-alloc").textContent="SIP "+fmt(a.sip)+" · Goals "+fmt(a.goals)+
+   " · Spending "+fmt(a.spending)+
+   (a.unallocated>0?" · Unallocated "+fmt(a.unallocated):"")+
+   (a.pctTotal>100?" — ⚠ percentages add to "+a.pctTotal+"%":"")}
+ ["bn-amt","bn-sip","bn-goals","bn-spend"].forEach(function(fid){
+  $(fid).oninput=allocPreview});
+ allocPreview();
+ $("bn-calc").onclick=function(){openCalc("bn-amt")};
+ $("bn-cancel").onclick=closeModal;
+ $("bn-save").onclick=function(){
+  var source=$("bn-source").value.trim()||"Bonus";
+  var amount=parseFloat($("bn-amt").value)||0;
+  var status=$("bn-status").value;
+  if(status==="received"&&!(amount>0)){
+   toast("Enter the received amount, or keep it Expected");return}
+  setBonus(state,{id:v.id||uid(),amount:amount,
+   date:$("bn-date").value,source:source,status:status,
+   note:$("bn-note").value.trim(),
+   txnId:v.txnId||"",
+   alloc:{sip:parseFloat($("bn-sip").value)||0,
+    goals:parseFloat($("bn-goals").value)||0,
+    spending:parseFloat($("bn-spend").value)||0}},{idGen:uid});
+  save();closeModal();renderAll();
+  toast(status==="received"?"Bonus saved ✓ counted in income"
+   :"Expected bonus saved ✓")}}
 function openGoalForm(i){
  var g=i==null?{name:"",target:"",saved:"",date:""}:state.goals[i];
  openModal("<h2>"+(i==null?"Add":"Edit")+" goal</h2>"+
