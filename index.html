@@ -134,7 +134,7 @@ header .headrow{display:flex;justify-content:space-between;align-items:flex-star
 var CATEGORY_COLORS={"Groceries":"#5b8c5a","Eating Out":"#d97b29","Transport/Fuel":"#1d5fa8","Shopping":"#b0527a","Bills & Utilities":"#e0a32e","Rent/Home":"#4a6fa5","Health":"#c2504a","Travel":"#2a9d8f","Entertainment":"#7a5fb0","Subscriptions":"#3a8ea5","Family/People":"#8a7a3a","Investments":"#0d6e4f","Other":"#708090","Salary":"#3ecf92","Bonus":"#e8b34b","Other Income":"#2a9d8f","Card Payment":"#4a6fa5","People Transfer":"#946b9e"};
 var COLOR_ROTATION=["#0d6e4f","#e0a32e","#1d5fa8","#c2504a","#7a5fb0","#2a9d8f","#d97b29","#5b8c5a","#b0527a","#4a6fa5","#8a7a3a","#3a8ea5"];
 var TRACKING_START="2026-12-25";
-var APP_VERSION="2.5";
+var APP_VERSION="2.6";
 function safeNum(n){n=Number(n);return isFinite(n)?n:0}
 function isValidISODate(s){if(!/^\d{4}-\d{2}-\d{2}$/.test(String(s||"")))return false;
  var p=String(s).split("-"),y=+p[0],m=+p[1],d=+p[2];
@@ -500,6 +500,12 @@ function recoverState(raw,defaults){
   st.bills=sanitizeBills(parsed.bills);
   st.bonuses=parsed.bonuses===undefined?defaultBonuses()
    :sanitizeBonuses(parsed.bonuses);
+  st.cycleBalances=sanitizeCycleBalances(parsed.cycleBalances);
+  /* Migration: old fixed "expected salary" (monthlyIncome) becomes an
+     OPTIONAL estimate only — it is never counted as income. */
+  if(!parsed.settings||parsed.settings.expectedIncome==null)
+   st.settings.expectedIncome=safeNum(st.settings.monthlyIncome);
+  st.settings.monthlyIncome=safeNum(st.settings.expectedIncome);
   st.settings.salaryDay=clampSalaryDay(st.settings.salaryDay);
   return{state:st,corrupted:false,raw:null}}
  catch(e){return{state:defaults,corrupted:true,raw:raw}}}
@@ -662,22 +668,133 @@ function totals(txns,cycle){var income=0,spent=0;
   if(t.type==="income")income+=safeNum(t.amount);
   else if(t.type==="expense")spent+=safeNum(t.amount)});
  return{income:income,spent:spent}}
-/* Income is ALWAYS Salary + Bonus + Other Income summed. Expected salary
-   (settings) only fills the Salary slot when no Salary credit is recorded
-   yet in the cycle — adding Other Income (e.g. previous balance) must
-   never replace the salary. */
-function incomeBreakdown(txns,cycle,expectedSalary){
+/* Income received is ALWAYS Salary + Bonus + Other Income summed —
+   variable amounts, multiple credits, all counted. An expected-income
+   estimate is reported separately and NEVER added to the total: it is
+   "expected, not counted" until money actually lands. Previous/opening
+   balance is carryover, not income (see cycleSummary). */
+function incomeBreakdown(txns,cycle,expectedEstimate){
  var salary=0,bonus=0,other=0;
  (txns||[]).forEach(function(t){if(!t||t.excluded||t.type!=="income")return;
   if(cycle&&(t.date<cycle.start||t.date>cycle.end))return;
   if(t.category==="Salary")salary+=safeNum(t.amount);
   else if(t.category==="Bonus")bonus+=safeNum(t.amount);
   else other+=safeNum(t.amount)});
- var expectedApplied=0;
- if(salary===0&&safeNum(expectedSalary)>0)expectedApplied=safeNum(expectedSalary);
  return{salary:salary,bonus:bonus,other:other,
-  expectedSalary:expectedApplied,
-  total:salary+bonus+other+expectedApplied}}
+  expected:Math.max(0,safeNum(expectedEstimate)),
+  expectedSalary:Math.max(0,safeNum(expectedEstimate)),
+  total:salary+bonus+other}}
+/* ===== Cycle balances: previous-balance carryover + variable inflows =====
+   state.cycleBalances = {cycleStartISO:{opening,expected,updatedAt}}
+   - opening present  = manual override for that cycle
+   - opening absent   = auto: previous cycle's closing balance
+   - expected         = optional per-cycle income estimate (not counted)
+   Formula (transparent, no double counting):
+     total available = opening balance + income received
+                       (Salary + Bonus + Other Income, actual credits only)
+     safe to spend   = total available - spent (all expenses)
+                       - ring-fenced (unpaid statement card dues entered
+                         + unpaid bill amounts entered for the cycle)
+     closing balance = opening + income received
+                       - cash expenses (Savings-account expenses except
+                         Investments; card-account purchases leave cash
+                         only when the bill is paid, so they are not
+                         subtracted twice)
+                       - investments/SIP out (Savings Investments)
+                       - card bill payments
+   Opening balance is carryover, NOT income, and is labelled as such.
+   People Transfers are pass-through and excluded from closing (their
+   direction is not reliably known from statements). */
+function sanitizeCycleBalances(b){
+ var out={};
+ if(!b||typeof b!=="object")return out;
+ Object.keys(b).forEach(function(cs){
+  if(!isValidISODate(cs))return;
+  var e=b[cs];if(!e||typeof e!=="object")return;
+  var clean={expected:Math.max(0,safeNum(e.expected)),
+   updatedAt:String(e.updatedAt||"")};
+  if(e.opening!=null&&isFinite(Number(e.opening)))
+   clean.opening=Number(e.opening);
+  out[cs]=clean});
+ return out}
+function mergeCycleBalances(local,remote){
+ var out=sanitizeCycleBalances(local);
+ var rem=sanitizeCycleBalances(remote);
+ Object.keys(rem).forEach(function(cs){
+  if(!out[cs]||String(rem[cs].updatedAt)>String(out[cs].updatedAt))
+   out[cs]=rem[cs]});
+ return out}
+function cycleFlows(txns,cycle){
+ var inc=incomeBreakdown(txns,cycle,0);
+ var spent=0,cashExpenses=0,investments=0,cardPayments=0;
+ (txns||[]).forEach(function(t){if(!t||t.excluded)return;
+  if(cycle&&(t.date<cycle.start||t.date>cycle.end))return;
+  var amt=safeNum(t.amount);
+  if(t.type==="expense"){spent+=amt;
+   if(t.account==="Savings"){
+    if(t.category==="Investments")investments+=amt;
+    else cashExpenses+=amt}}
+  else if(t.type==="transfer"&&t.category==="Card Payment")
+   cardPayments+=amt});
+ return{salary:inc.salary,bonus:inc.bonus,other:inc.other,
+  income:inc.total,spent:spent,cashExpenses:cashExpenses,
+  investments:investments,cardPayments:cardPayments}}
+function cycleSummary(state,cycle,today){
+ state=state||{};
+ var salaryDay=clampSalaryDay(state.settings&&state.settings.salaryDay);
+ var balances=sanitizeCycleBalances(state.cycleBalances);
+ var first=cycleFor(TRACKING_START,salaryDay);
+ /* Walk from the first tracked cycle to the target so auto opening
+    balances carry forward cycle by cycle. Overrides win at any cycle. */
+ var chain=[];
+ if(cycle.start>=first.start){
+  var cur=first,guard=0;
+  while(cur.start<=cycle.start&&guard<240){
+   chain.push(cur);
+   if(cur.start===cycle.start)break;
+   cur=shiftCycle(cur,salaryDay,1);guard++}}
+ else chain=[cycle];
+ var prevClosing=null,result=null;
+ chain.forEach(function(cyc){
+  var entry=balances[cyc.start]||{};
+  var isOverride=entry.opening!=null;
+  var opening=isOverride?entry.opening
+   :(prevClosing!=null?prevClosing:0);
+  var f=cycleFlows(state.txns,cyc);
+  var closing=opening+f.income-f.cashExpenses-f.investments-f.cardPayments;
+  var expected=entry.expected>0?entry.expected
+   :Math.max(0,safeNum(state.settings&&
+     (state.settings.expectedIncome!=null?state.settings.expectedIncome
+      :state.settings.monthlyIncome)));
+  result={cycle:cyc,opening:opening,openingIsOverride:isOverride,
+   openingIsAuto:!isOverride&&prevClosing!=null,
+   salary:f.salary,bonus:f.bonus,other:f.other,income:f.income,
+   expected:expected,totalAvailable:opening+f.income,
+   spent:f.spent,cashExpenses:f.cashExpenses,
+   investments:f.investments,cardPayments:f.cardPayments,
+   closing:closing};
+  prevClosing=closing});
+ /* Ring-fence only for the current salary cycle: unpaid statement dues
+    (due amount entered; current-cycle card spend is already in "spent",
+    so it is not ring-fenced again) + unpaid bill amounts entered. */
+ var ringCards=0,ringBills=0;
+ var todayStr=isValidISODate(today)?today:iso(new Date());
+ var current=cycleFor(todayStr<trackingAnchor()?trackingAnchor():todayStr,
+  salaryDay);
+ if(cycle.start===current.start){
+  Object.keys(CARD_DAYS_CORE).forEach(function(name){
+   var st=cardStatus(state.txns,name,CARD_DAYS_CORE[name],todayStr,
+    state.cards&&state.cards[name]);
+   if(st.dueAmount>0)ringCards+=st.outstanding});
+  var bs=billSummary(state.bills,cycle,todayStr);
+  ringBills=Math.max(0,bs.totalAmount-bs.paidAmount)}
+ result.ringFencedCards=ringCards;
+ result.ringFencedBills=ringBills;
+ result.ringFenced=ringCards+ringBills;
+ result.safeToSpend=result.totalAvailable-result.spent-result.ringFenced;
+ return result}
+function trackingAnchor(){return TRACKING_START}
+var CARD_DAYS_CORE={"HDFC Card":20,"Scapia Card":25};
 function categorySpend(txns,cycle){var map={},total=0;
  (txns||[]).forEach(function(t){if(!t||t.excluded||t.type!=="expense")return;
   if(cycle&&(t.date<cycle.start||t.date>cycle.end))return;
@@ -771,7 +888,7 @@ function parseQuickAdd(text){
  if(!isFinite(amount)||amount<=0)return null;
  if(m[2]&&/^k$/i.test(m[2]))amount*=1000;
  if(m[2]&&/lakh/i.test(m[2]))amount*=100000;
- var isCredit=/received|salary|credited/i.test(text);
+ var isCredit=/received|salary|bonus|credited|previous balance/i.test(text);
  return{amount:amount,desc:String(text).trim(),
   category:categorise(text,isCredit),isCredit:isCredit}}
 /* ===== PDF statement text-line parsing =====
@@ -925,6 +1042,8 @@ function ghMergeStates(local,remote){
    goalKeys[k]=true}});
  merged.bills=mergeBills(merged.bills,remote&&remote.bills);
  merged.bonuses=mergeBonuses(merged.bonuses,remote&&remote.bonuses);
+ merged.cycleBalances=mergeCycleBalances(merged.cycleBalances,
+  remote&&remote.cycleBalances);
  return reconcileLinkedTxns(merged)}
 function createGhSync(opts){
  var fetchFn=opts.fetchFn;
@@ -1069,7 +1188,10 @@ var KhataCore={cycleFor:cycleFor,shiftCycle:shiftCycle,daysBetween:daysBetween,p
  sanitizeBonuses:sanitizeBonuses,bonusAllocation:bonusAllocation,
  bonusSummary:bonusSummary,setBonus:setBonus,deleteBonus:deleteBonus,
  reconcileBonusTxns:reconcileBonusTxns,mergeBonuses:mergeBonuses,
- reconcileLinkedTxns:reconcileLinkedTxns};
+ reconcileLinkedTxns:reconcileLinkedTxns,
+ sanitizeCycleBalances:sanitizeCycleBalances,
+ mergeCycleBalances:mergeCycleBalances,cycleFlows:cycleFlows,
+ cycleSummary:cycleSummary};
 if(typeof module!=="undefined"&&module.exports)module.exports=KhataCore;
 /* ===== App state ===== */
 var KEY="khata_v2";
@@ -1086,10 +1208,11 @@ function defaultState(){return{version:2,txns:[],
    color:CATEGORY_COLORS[c[0]]||COLOR_ROTATION[i%COLOR_ROTATION.length]}}),
  goals:[{id:"g1",name:"Mecca pilgrimage",target:0,saved:0,date:""},
         {id:"g2",name:"Next trip",target:0,saved:0,date:""}],
- settings:{salaryDay:25,trackingStart:TRACKING_START,excludeIDR:true,monthlyIncome:0,startDec25Choice:"",theme:""},
+ settings:{salaryDay:25,trackingStart:TRACKING_START,excludeIDR:true,monthlyIncome:0,expectedIncome:0,startDec25Choice:"",theme:""},
  cards:{"HDFC Card":{dueAmount:0,dueDate:""},"Scapia Card":{dueAmount:0,dueDate:""}},
  bills:defaultBills(),
  bonuses:defaultBonuses(),
+ cycleBalances:{},
  sip:{monthly:10000,pct:12,years:10,bonus:0}}}
 var loadWarning="";
 var storageOK=true;
@@ -1271,9 +1394,9 @@ function txnRow(t){
 function renderHome(){
  var c=viewCycle,today=iso(new Date());
  var tot=totals(state.txns,c);
- var inc=incomeBreakdown(state.txns,c,state.settings.monthlyIncome||0);
- var income=inc.total;
- var safe=income-tot.spent;
+ var sum=cycleSummary(state,c,today);
+ var income=sum.income;
+ var safe=sum.safeToSpend;
  var daysLeft=today<c.start?daysBetween(c.start,c.end)+1:
   today>c.end?0:daysBetween(today,c.end)+1;
  var perDay=daysLeft>0?safeNum(safe)/daysLeft:0;
@@ -1330,16 +1453,35 @@ function renderHome(){
  "<div style='text-align:center'><b>Salary cycle</b><div class='muted'>"+cycleLabel(c)+"</div></div>"+
  "<button class='secondary small' id='cyc-next'>Next ›</button></div>"+
  "<div class='grid' style='margin-top:14px'>"+
- "<div class='stat'><div class='label'>Income</div><div class='value pos'>"+fmt(income)+"</div>"+
- "<div class='muted'>Salary "+fmt(inc.salary+inc.expectedSalary)+
- (inc.expectedSalary?" (expected)":"")+
- (inc.bonus?" · Bonus "+fmt(inc.bonus):"")+
- (inc.other?" · Other "+fmt(inc.other):"")+"</div></div>"+
- "<div class='stat'><div class='label'>Spent</div><div class='value'>"+fmt(tot.spent)+"</div></div>"+
- "<div class='stat'><div class='label'>Safe to spend</div><div class='value "+(safe<0?"neg":"pos")+"'>"+fmt(safe)+"</div>"+
- "<div class='muted'>"+fmt(perDay)+"/day</div></div>"+
- "<div class='stat'><div class='label'>Days left</div><div class='value gold'>"+daysLeft+"</div></div>"+
+ "<div class='stat'><div class='label'>Opening / previous balance</div>"+
+ "<div class='value'>"+fmt(sum.opening)+"</div>"+
+ "<div class='muted'>carryover, not income"+
+ (sum.openingIsOverride?" · set by you":sum.openingIsAuto?" · auto from last cycle":" · tap Edit to set")+
  "</div></div>"+
+ "<div class='stat'><div class='label'>Income received</div><div class='value pos'>"+fmt(income)+"</div>"+
+ "<div class='muted'>Salary "+fmt(sum.salary)+
+ (sum.bonus?" · Bonus "+fmt(sum.bonus):"")+
+ (sum.other?" · Other "+fmt(sum.other):"")+
+ (sum.expected?"<br>Expected "+fmt(sum.expected)+" — not counted until received":"")+
+ "</div></div>"+
+ "<div class='stat'><div class='label'>Total available</div><div class='value'>"+fmt(sum.totalAvailable)+"</div>"+
+ "<div class='muted'>opening + income received</div></div>"+
+ "<div class='stat'><div class='label'>Spent</div><div class='value'>"+fmt(tot.spent)+"</div>"+
+ (sum.cardPayments?"<div class='muted'>card payments "+fmt(sum.cardPayments)+"</div>":"")+"</div>"+
+ "<div class='stat'><div class='label'>Safe to spend</div><div class='value "+(safe<0?"neg":"pos")+"'>"+fmt(safe)+"</div>"+
+ "<div class='muted'>"+fmt(perDay)+"/day"+
+ (sum.ringFenced?"<br>after ring-fencing "+fmt(sum.ringFenced)+
+  (sum.ringFencedCards?" card dues":"")+
+  (sum.ringFencedBills?(sum.ringFencedCards?" +":"")+" unpaid bills":""):"")+
+ "</div></div>"+
+ "<div class='stat'><div class='label'>Days left</div><div class='value gold'>"+daysLeft+"</div>"+
+ "<div class='muted'>closing balance so far "+fmt(sum.closing)+"</div></div>"+
+ "</div>"+
+ "<p class='muted'>Salary isn't fixed — add each credit as it lands (Salary / Bonus / Other Income) and they all add up. "+
+ "Previous balance carries over automatically.</p>"+
+ "<div class='row'><button class='secondary small' id='bal-edit'>Edit opening balance / expected</button>"+
+ "<button class='secondary small' id='inc-add'>＋ Add income</button></div>"+
+ "</div>"+
  "<div class='card'><h2>Cards</h2>"+cardsHtml+"</div>"+
  "<div class='card'><div class='row spread'><h2 style='margin:0'>Monthly bills</h2>"+
  "<span class='muted'><b>"+bills.paidCount+" of "+bills.totalCount+" paid</b> · "+
@@ -1366,7 +1508,45 @@ function renderHome(){
    else uncheckBill(id)}});
  $("cyc-prev").onclick=function(){viewCycle=shiftCycle(viewCycle,state.settings.salaryDay,-1);renderHome()};
  $("cyc-next").onclick=function(){viewCycle=shiftCycle(viewCycle,state.settings.salaryDay,1);renderHome()};
+ var balBtn=$("bal-edit");if(balBtn)balBtn.onclick=function(){openBalanceForm(c)};
+ var incBtn=$("inc-add");if(incBtn)incBtn.onclick=function(){
+  openTxnForm(null,{category:"Salary",desc:"Salary received",
+   date:(today>=c.start&&today<=c.end)?today:c.start})};
  bindTxnRows($("page-home"))}
+function openBalanceForm(c){
+ var entry=(state.cycleBalances&&state.cycleBalances[c.start])||{};
+ var sum=cycleSummary(state,c,iso(new Date()));
+ openModal("<h2>Opening balance & expected income</h2>"+
+ "<p class='muted'>Cycle "+cycleLabel(c)+". Opening / previous balance is "+
+ "money carried over — it is <b>not income</b>. Leave opening blank to auto-carry "+
+ "last cycle's closing balance (currently "+fmt(sum.opening)+"). "+
+ "Expected income is optional and is <b>not counted</b> until credits actually land — "+
+ "salary can vary and arrive in parts.</p>"+
+ "<label>Opening / previous balance ₹ (blank = auto)</label>"+
+ "<div class='row'><input id='bal-opening' class='field' type='number' inputmode='decimal' step='any' "+
+ "value='"+(entry.opening!=null?entry.opening:"")+"' placeholder='Auto: "+Math.round(sum.opening)+"'>"+
+ "<button class='secondary' id='bal-calc' type='button'>🧮</button></div>"+
+ "<label>Expected income this cycle ₹ (optional, not counted)</label>"+
+ "<input id='bal-expected' type='number' inputmode='decimal' min='0' step='any' "+
+ "value='"+(entry.expected||"")+"' placeholder='e.g. salary + variables you expect'>"+
+ "<div class='row' style='margin-top:14px'><button class='secondary' id='bal-cancel'>Cancel</button>"+
+ "<button class='secondary' id='bal-auto'>Reset to auto</button>"+
+ "<button id='bal-save' style='flex:1'>Save</button></div>");
+ $("bal-cancel").onclick=closeModal;
+ $("bal-calc").onclick=function(){openCalc("bal-opening")};
+ $("bal-auto").onclick=function(){
+  if(state.cycleBalances)delete state.cycleBalances[c.start];
+  save();closeModal();renderAll();toast("Opening balance back to auto-carry ✓")};
+ $("bal-save").onclick=function(){
+  if(!state.cycleBalances)state.cycleBalances={};
+  var ov=$("bal-opening").value.trim();
+  var rec={expected:Math.max(0,parseFloat($("bal-expected").value)||0),
+   updatedAt:new Date().toISOString()};
+  if(ov!==""){var n=parseFloat(ov);
+   if(!isFinite(n)){toast("Opening balance must be a number");return}
+   rec.opening=n}
+  state.cycleBalances[c.start]=rec;
+  save();closeModal();renderAll();toast("Balance saved ✓")}}
 function pieChartHtml(data){
  if(!data||!data.length||data.every(function(d){return d.amount<=0}))
   return "<div class='empty'>No spending in this cycle yet — the pie appears once you add expenses.</div>";
@@ -1882,8 +2062,11 @@ function renderMore(){
  "<input id='set-salaryday' type='number' min='1' max='31' value='"+state.settings.salaryDay+"'>"+
  "<div class='muted'>Your salary cycle starts on this day — set 24 if salary lands on the 24th. "+
  "29–31 clamp to month-end in short months.</div></div>"+
- "<div class='field'><label>Expected salary ₹ (until salary credit is recorded)</label>"+
- "<input id='set-income' type='number' value='"+(state.settings.monthlyIncome||"")+"'></div>"+
+ "<div class='field'><label>Expected income estimate ₹/cycle (optional)</label>"+
+ "<input id='set-income' type='number' value='"+(state.settings.expectedIncome||"")+"'>"+
+ "<div class='muted'>Salary may vary — this is only an estimate shown as "+
+ "“expected, not counted”. Actual Salary/Bonus/Other credits are what count. "+
+ "Per-cycle opening balance & expected can be edited on Home.</div></div>"+
  "<div class='field'><label>Tracking start</label>"+
  "<input id='set-start' type='date' value='"+state.settings.trackingStart+"'></div></div>"+
  "<label>Colour scheme</label><select id='set-theme'>"+
@@ -1996,7 +2179,8 @@ function renderMore(){
  $("set-save").onclick=function(){
   var day=clampSalaryDay($("set-salaryday").value);
   state.settings.salaryDay=day;
-  state.settings.monthlyIncome=parseFloat($("set-income").value)||0;
+  state.settings.expectedIncome=Math.max(0,parseFloat($("set-income").value)||0);
+  state.settings.monthlyIncome=state.settings.expectedIncome;
   state.settings.trackingStart=TRACKING_START;
   viewCycle=defaultCycle();
   save();renderAll();toast("Settings saved ✓")};
